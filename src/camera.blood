@@ -1,0 +1,93 @@
+namespace anysim
+
+/// The camera looks from eye to target. A non-negative follow index
+/// translates both points by that body's current world position.
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Camera {
+    pub eye: V3 = V3 { x: 1.8, y: -3.1, z: 1.6 }
+    pub target: V3 = V3 { z: 0.5 }
+    pub up: V3 = V3 { z: 1.0 }
+    pub vertical_fov: f32 = 40.0
+    pub follow: i32 = -1
+    pub first: u32 = 0
+    pub samples: u32 = 1
+    pub shadows: bool = true
+    pub markers: bool = true
+}
+
+pub fn Camera.preset(name: str) -> Camera {
+    match name {
+        "walker" => Camera { eye: xyz(1.1,-1.48,0.28), target: V3 { z: -0.24 }, follow: 1 }
+        "balance" => Camera { eye: xyz(0.64,-2.2,0.92), target: V3 { z: 0.55 } }
+        "swingup" => Camera { eye: xyz(0.84,-3.8,1.7), target: V3 { z: 1.1 }, vertical_fov: 35.0 }
+        "rack" => Camera { eye: xyz(1.6,-3.0,3.0), target: V3 {}, vertical_fov: 36.0 }
+        "push" => Camera { eye: xyz(0.9,-2.65,1.6), target: V3 { x: 0.16, z: 0.15 } }
+        "tower" => Camera { eye: xyz(2.65,-3.4,2.44), target: V3 { z: 1.0 }, vertical_fov: 36.0 }
+        "cartpole" => Camera { eye: xyz(1.25,-3.2,1.18), target: V3 { z: 0.74 } }
+        "pendulum" => Camera { eye: xyz(0.58,-3.9,1.9), target: V3 { z: 1.2 } }
+        "reacher" => Camera { eye: xyz(0.0,-1.2,3.25), target: V3 {}, vertical_fov: 38.0 }
+        "hover" => Camera { eye: xyz(1.65,-2.7,1.8), target: V3 { z: 1.0 } }
+        _ => Camera {}
+    }
+}
+
+priv fn install_camera(mut e: anysim.vk.Engine, p: Plan, dir: str) -> Option<u64>
+    needs { anysim.vk.Api, std.sys.Fs } fails { anysim.vk.Error } {
+    if p.sensor.views == 0 { return .None }
+    let code = anysim.vk.Kernel.load(std.path.join(dir, "camera.spv"))?
+    let keys = specialization(p)
+    keys[0] = 128
+    keys[1] = 1
+    .Some(e.compile(code, keys)?)
+}
+
+priv fn normalize(v: V3) -> V3 fails { anysim.vk.Error } {
+    anysim.vk.ensure(within(v.length(), 0.000001, 100000.0), "invalid camera basis")?
+    v.scale(1.0/v.length())
+}
+
+/// One ray worker per pixel of every selected world. No host staging
+/// happens here. Read RGB, Depth or Labels individually if needed.
+pub fn Batch.capture(mut b: Batch, c: Camera) needs { anysim.vk.Api } fails { anysim.vk.Error } {
+    let p = b.shape
+    let v = p.sensor
+    let id = b.camera ?? std.u64.MAX
+    anysim.vk.ensure(id != std.u64.MAX, "batch has no camera, set Config.sensor")?
+    anysim.vk.ensure(c.first <= p.worlds-v.views, "camera view range outside batch")?
+    anysim.vk.ensure(c.samples >= 1 && c.samples <= 64 && within(c.vertical_fov,1.0,160.0), "invalid camera samples or vertical field of view")?
+    anysim.vk.ensure(c.follow >= -1 && c.follow < p.bodies.to_i32(), "invalid follow body")?
+    anysim.vk.ensure(bounded(c.eye) && bounded(c.target) && bounded(c.up), "invalid camera position")?
+    let gaze = normalize(c.target.plus(c.eye.scale(-1.0)))?
+    let right = normalize(gaze.cross(c.up))?
+    let up = right.cross(gaze)
+    let angle = c.vertical_fov*std.f32.PI/360.0
+    let size = std.f32.sin(angle)/std.f32.cos(angle)
+    let aspect = v.width.to_f32()/v.height.to_f32()
+    let push: [u32; 32] = [
+        p.worlds, v.width, v.height, v.views, c.first, c.samples, field(p, .RGB).first.to_u32(), (c.follow+1).to_u32(),
+        toggle(c.shadows).to_u32(), toggle(c.markers).to_u32(), 0, 0, 0, 0, 0, 0,
+        c.eye.x.to_bits(), c.eye.y.to_bits(), c.eye.z.to_bits(), 0,
+        gaze.x.to_bits(), gaze.y.to_bits(), gaze.z.to_bits(), 0,
+        right.x.to_bits(), right.y.to_bits(), right.z.to_bits(), (aspect*size).to_bits(),
+        up.x.to_bits(), up.y.to_bits(), up.z.to_bits(), size.to_bits()
+    ]
+    b.cached = .None
+    b.engine.begin()?
+    b.engine.start_timer()
+    let budget = p.work_limit.to_u64()
+    let rays = if c.shadows { 2u64 } else { 1u64 }
+    let work = 128*c.samples.to_u64()*rays*std.num.max(4,p.bodies.to_u64())
+    let groups = 1+(v.pixels()-1)/128
+    let first: u64 = 0
+    while first<groups {
+        let count = std.num.clamp(budget/work,1,groups-first)
+        b.engine.charge(count*work,budget)?
+        push[10] = (first*128).to_u32()
+        push[11] = std.num.min((first+count)*128,v.pixels()).to_u32()
+        b.engine.dispatch(id,count.to_u32(),push)?
+        first += count
+    }
+    b.engine.stop_timer()
+    b.engine.run()?
+}

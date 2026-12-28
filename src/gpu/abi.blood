@@ -1,0 +1,147 @@
+namespace anysim.vk
+
+// Vulkan 1.1, Linux LP64. The two words in a VkBaseInStructure are sType
+// (including its four bytes of padding) and pNext. Allocation callbacks
+// and extension chains are null. Handles are never sent to a shader.
+@repr(C) @derive(Copy)
+priv struct InstanceInfo {
+    tag: u64 = 1, next: u64 = 0, flags: u64 = 0, application: u64
+    layers: u64 = 0, layer_names: u64 = 0, extensions: u64 = 0, extension_names: u64 = 0
+}
+
+@repr(C)
+priv struct DeviceInfo {
+    tag: u64 = 3, next: u64 = 0, flags: u32 = 0, count: u32 = 1, queues: u64
+    layers: u64 = 0, layer_names: u64 = 0, extensions: u64 = 0, extension_names: u64 = 0, features: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct PoolInfo { tag: u64 = 39, next: u64 = 0, flags: u32 = 2, family: u32 }
+@repr(C) @derive(Copy)
+priv struct CommandInfo {
+    tag: u64 = 40, next: u64 = 0, pool: u64, level: u32 = 0, count: u32 = 1
+}
+@repr(C) @derive(Copy)
+priv struct FenceInfo { tag: u64 = 8, next: u64 = 0, flags: u64 = 0 }
+@repr(C) @derive(Copy)
+priv struct QueryInfo {
+    tag: u64 = 11, next: u64 = 0, flags: u32 = 0, kind: u32 = 2, count: u32 = 2, stats: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct BufferInfo {
+    tag: u64 = 12, next: u64 = 0, flags: u64 = 0, size: u64, usage: u32, sharing: u32 = 0
+    count: u64 = 0, families: u64 = 0
+}
+@repr(C) @derive(Copy)
+priv struct Requirements { size: u64 = 0, alignment: u64 = 0, types: u32 = 0 }
+@repr(C) @derive(Copy)
+priv struct MemoryInfo { tag: u64 = 5, next: u64 = 0, size: u64, index: u32 }
+
+@repr(C) @derive(Copy)
+priv struct BindingsInfo {
+    tag: u64 = 32, next: u64 = 0, flags: u32 = 0, count: u32, bindings: u64
+}
+@repr(C) @derive(Copy)
+priv struct SetPoolInfo {
+    tag: u64 = 33, next: u64 = 0, flags: u32 = 0, sets: u32 = 1, types: u64 = 1, sizes: u64
+}
+@repr(C) @derive(Copy)
+priv struct SetInfo { tag: u64 = 34, next: u64 = 0, pool: u64, count: u64 = 1, layouts: u64 }
+@repr(C) @derive(Copy)
+priv struct SetWrite {
+    tag: u64 = 35, next: u64 = 0, dst: u64, binding: u32, element: u32 = 0, count: u32 = 1
+    kind: u32 = 7, image: u64 = 0, buffer: u64, texel: u64 = 0
+}
+@repr(C) @derive(Copy)
+priv struct LayoutInfo {
+    tag: u64 = 30, next: u64 = 0, flags: u32 = 0, count: u32 = 1, layouts: u64
+    ranges: u64 = 1, push_ranges: u64
+}
+@repr(C) @derive(Copy)
+priv struct ModuleInfo { tag: u64 = 16, next: u64 = 0, flags: u64 = 0, size: u64, code: u64 }
+@repr(C)
+priv struct PipelineInfo {
+    tag: u64 = 29, next: u64 = 0, flags: u64 = 0
+    stage_tag: u64 = 18, stage_next: u64 = 0, stage_flags: u32 = 0, stage: u32 = 32
+    shader: u64, name: u64, specialization: u64
+    layout: u64, base: u64 = 0, index: i32 = -1
+}
+@repr(C) @derive(Copy)
+priv struct BeginInfo { tag: u64 = 42, next: u64 = 0, flags: u64 = 0, inheritance: u64 = 0 }
+@repr(C)
+priv struct SubmitInfo {
+    tag: u64 = 4, next: u64 = 0, waits: u64 = 0, wait_list: u64 = 0, stages: u64 = 0
+    count: u64 = 1, commands: u64, signals: u64 = 0, signal_list: u64 = 0
+}
+@repr(C) @derive(Copy)
+priv struct MemoryBarrier { tag: u64 = 46, next: u64 = 0, src: u32, dst: u32 }
+@repr(C) @derive(Copy)
+priv struct CopyRegion { src: u64, dst: u64, bytes: u64 }
+
+// Blood's @ptr gives the address directly to a foreign parameter. Nested
+// Vulkan structures need the same pointer as a field. Round-trip it through
+// this local Blood symbol. Every owner is kept live until Vulkan returns.
+@export("anysim_words")
+pub fn address(p: std.ffi.Ptr<u64>) -> u64 { p.raw() }
+
+pub extern service Api {
+    fn words(@ptr xs: [u64]) -> u64 = "anysim_words"
+    fn version(mut version: u32) -> i32 = "vkEnumerateInstanceVersion"
+    fn instance(info: InstanceInfo, alloc: u64, mut handle: u64) -> i32 = "vkCreateInstance"
+    fn destroy_instance(instance: u64, alloc: u64) = "vkDestroyInstance"
+    fn devices(instance: u64, mut count: u32, @ptr mut devices: [u64]) -> i32 = "vkEnumeratePhysicalDevices"
+    fn properties(device: u64, @ptr mut info: [u64]) = "vkGetPhysicalDeviceProperties"
+    fn queues(device: u64, mut count: u32, @ptr mut queues: [u32]) = "vkGetPhysicalDeviceQueueFamilyProperties"
+    fn memory(device: u64, @ptr mut info: [u64]) = "vkGetPhysicalDeviceMemoryProperties"
+    fn device(physical: u64, info: DeviceInfo, alloc: u64, mut device: u64) -> i32 = "vkCreateDevice"
+    fn destroy_device(device: u64, alloc: u64) = "vkDestroyDevice"
+    fn queue(device: u64, family: u32, index: u32, mut queue: u64) = "vkGetDeviceQueue"
+    fn idle(device: u64) -> i32 = "vkDeviceWaitIdle"
+    fn pool(device: u64, info: PoolInfo, alloc: u64, mut handle: u64) -> i32 = "vkCreateCommandPool"
+    fn destroy_pool(device: u64, handle: u64, alloc: u64) = "vkDestroyCommandPool"
+    fn command(device: u64, info: CommandInfo, mut cmd: u64) -> i32 = "vkAllocateCommandBuffers"
+    fn fence(device: u64, info: FenceInfo, alloc: u64, mut handle: u64) -> i32 = "vkCreateFence"
+    fn destroy_fence(device: u64, handle: u64, alloc: u64) = "vkDestroyFence"
+    fn queries(device: u64, info: QueryInfo, alloc: u64, mut handle: u64) -> i32 = "vkCreateQueryPool"
+    fn destroy_queries(device: u64, handle: u64, alloc: u64) = "vkDestroyQueryPool"
+    fn buffer(device: u64, info: BufferInfo, alloc: u64, mut handle: u64) -> i32 = "vkCreateBuffer"
+    fn destroy_buffer(device: u64, handle: u64, alloc: u64) = "vkDestroyBuffer"
+    fn requirements(device: u64, buffer: u64, mut req: Requirements) = "vkGetBufferMemoryRequirements"
+    fn allocate(device: u64, info: MemoryInfo, alloc: u64, mut memory: u64) -> i32 = "vkAllocateMemory"
+    fn free(device: u64, memory: u64, alloc: u64) = "vkFreeMemory"
+    fn bind(device: u64, buffer: u64, memory: u64, offset: u64) -> i32 = "vkBindBufferMemory"
+    fn map(device: u64, memory: u64, offset: u64, size: u64, flags: u32, mut mapped: u64) -> i32 = "vkMapMemory"
+    fn unmap(device: u64, memory: u64) = "vkUnmapMemory"
+    fn bindings(device: u64, info: BindingsInfo, alloc: u64, mut handle: u64) -> i32 = "vkCreateDescriptorSetLayout"
+    fn destroy_bindings(device: u64, handle: u64, alloc: u64) = "vkDestroyDescriptorSetLayout"
+    fn descriptor_pool(device: u64, info: SetPoolInfo, alloc: u64, mut handle: u64) -> i32 = "vkCreateDescriptorPool"
+    fn destroy_descriptor_pool(device: u64, handle: u64, alloc: u64) = "vkDestroyDescriptorPool"
+    fn allocate_set(device: u64, info: SetInfo, mut handle: u64) -> i32 = "vkAllocateDescriptorSets"
+    fn update(device: u64, count: u32, info: SetWrite, copies: u32, list: u64) = "vkUpdateDescriptorSets"
+    fn layout(device: u64, info: LayoutInfo, alloc: u64, mut handle: u64) -> i32 = "vkCreatePipelineLayout"
+    fn destroy_layout(device: u64, handle: u64, alloc: u64) = "vkDestroyPipelineLayout"
+    fn module(device: u64, info: ModuleInfo, alloc: u64, mut handle: u64) -> i32 = "vkCreateShaderModule"
+    fn destroy_module(device: u64, handle: u64, alloc: u64) = "vkDestroyShaderModule"
+    fn pipeline(device: u64, cache: u64, count: u32, info: PipelineInfo, alloc: u64, mut handle: u64) -> i32 = "vkCreateComputePipelines"
+    fn destroy_pipeline(device: u64, handle: u64, alloc: u64) = "vkDestroyPipeline"
+    fn reset(cmd: u64, flags: u32) -> i32 = "vkResetCommandBuffer"
+    fn begin(cmd: u64, info: BeginInfo) -> i32 = "vkBeginCommandBuffer"
+    fn end(cmd: u64) -> i32 = "vkEndCommandBuffer"
+    fn fill(cmd: u64, buffer: u64, offset: u64, size: u64, data: u32) = "vkCmdFillBuffer"
+    fn copy(cmd: u64, src: u64, dst: u64, count: u32, span: CopyRegion) = "vkCmdCopyBuffer"
+    fn barrier(cmd: u64, src: u32, dst: u32, flags: u32, count: u32, b: MemoryBarrier, buffers: u32, buffer_list: u64, images: u32, image_list: u64) = "vkCmdPipelineBarrier"
+    fn bind_pipeline(cmd: u64, point: u32, pipeline: u64) = "vkCmdBindPipeline"
+    fn bind_set(cmd: u64, point: u32, layout: u64, first: u32, count: u32, @ptr sets: [u64], dynamic_count: u32, offsets: u64) = "vkCmdBindDescriptorSets"
+    fn constants(cmd: u64, layout: u64, stages: u32, offset: u32, size: u32, @ptr values: [u32]) = "vkCmdPushConstants"
+    fn dispatch(cmd: u64, x: u32, y: u32, z: u32) = "vkCmdDispatch"
+    fn reset_queries(cmd: u64, pool: u64, first: u32, count: u32) = "vkCmdResetQueryPool"
+    fn stamp(cmd: u64, stage: u32, pool: u64, index: u32) = "vkCmdWriteTimestamp"
+    fn results(device: u64, pool: u64, first: u32, count: u32, size: u64, @ptr mut times: [u64], stride: u64, flags: u32) -> i32 = "vkGetQueryPoolResults"
+    fn reset_fence(device: u64, count: u32, @ptr fences: [u64]) -> i32 = "vkResetFences"
+    fn submit(queue: u64, count: u32, info: SubmitInfo, fence: u64) -> i32 = "vkQueueSubmit"
+    fn wait(device: u64, count: u32, @ptr fences: [u64], all: u32, timeout: u64) -> i32 = "vkWaitForFences"
+}
+
+priv fn keep<T>(_value: T) {}
+priv fn pair(lo: u32, hi: u32) -> u64 { lo.to_u64() | (hi.to_u64() << 32) }

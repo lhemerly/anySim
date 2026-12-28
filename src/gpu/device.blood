@@ -1,0 +1,173 @@
+namespace anysim.vk
+
+@derive(Show)
+pub struct Error { pub message: str }
+
+pub fn ensure(ok: bool, message: str) fails { Error } {
+    if !ok { fail Error { message: message.clone() } }
+}
+
+priv fn check(status: i32, operation: str) fails { Error } {
+    if status != 0 { fail Error { message: "vk$operation failed with VkResult $status" } }
+}
+
+@derive(std.Json)
+pub struct Adapter {
+    pub name: str = ""
+    pub kind: u32 = 0
+    pub api: u32 = 0
+    pub driver: u32 = 0
+    pub family: u32 = 0
+    pub timestamp_bits: u32 = 0
+    pub tick_ns: f32 = 0.0
+    pub max_range: u64 = 0
+    pub alignment: u64 = 0
+    pub max_group: u32 = 0
+    pub max_x: u32 = 0
+    pub max_y: u32 = 0
+    pub shared_bytes: u32 = 0
+}
+
+@derive(Copy)
+priv struct Buffer {
+    handle: u64 = 0
+    memory: u64 = 0
+    bytes: u64 = 0
+    mapped: u64 = 0
+}
+
+priv struct Driver {
+    instance: u64 = 0
+    physical: u64 = 0
+    device: u64 = 0
+    queue: u64 = 0
+    pool: u64 = 0
+    cmd: u64 = 0
+    fence: u64 = 0
+    queries: u64 = 0
+    gpu: Buffer = Buffer {}
+    host: Buffer = Buffer {}
+    bindings: u64 = 0
+    set_pool: u64 = 0
+    descriptor: u64 = 0
+    layout: u64 = 0
+    pipelines: Vec<u64> = []
+    memory: Vec<u64> = []
+    adapter: Adapter = Adapter {}
+}
+
+priv fn drop_buffer(device: u64, b: Buffer) needs { Api } {
+    if b.mapped != 0 { Api.unmap(device, b.memory) }
+    if b.handle != 0 { Api.destroy_buffer(device, b.handle, 0) }
+    if b.memory != 0 { Api.free(device, b.memory, 0) }
+}
+
+priv fn dispose(d: Driver) needs { Api } {
+    let device = d.device
+    if device != 0 {
+        let _ = Api.idle(device)
+        if d.pool != 0 { Api.destroy_pool(device, d.pool, 0) }
+        if d.fence != 0 { Api.destroy_fence(device, d.fence, 0) }
+        if d.queries != 0 { Api.destroy_queries(device, d.queries, 0) }
+        for p in d.pipelines { Api.destroy_pipeline(device, p, 0) }
+        if d.layout != 0 { Api.destroy_layout(device, d.layout, 0) }
+        if d.set_pool != 0 { Api.destroy_descriptor_pool(device, d.set_pool, 0) }
+        if d.bindings != 0 { Api.destroy_bindings(device, d.bindings, 0) }
+        drop_buffer(device, d.host)
+        drop_buffer(device, d.gpu)
+        Api.destroy_device(device, 0)
+    }
+    if d.instance != 0 { Api.destroy_instance(d.instance, 0) }
+}
+
+// Offsets in VkPhysicalDeviceProperties on 64-bit Linux. Read only fields
+// needed by the planner, without reconstructing the entire graphics limits API.
+priv fn word(info: Vec<u64>, offset: u64) -> u32 {
+    (info[offset / 8] >> (8 * (offset % 8))).to_u32()
+}
+
+priv fn describe(physical: u64) -> Adapter needs { Api } {
+    let p = Vec.filled<u64>(103, 0)
+    Api.properties(physical, mut p)
+    let bytes: Vec<u8> = []
+    for off in 20..276 {
+        let ch = word(p, off).to_u8()
+        if ch == 0 { break }
+        bytes.push(ch)
+    }
+    Adapter {
+        name: std.text.from_utf8_lossy(bytes), kind: word(p, 16), api: word(p, 0), driver: word(p, 4),
+        tick_ns: std.f32.from_bits(word(p, 720)), max_range: word(p, 324).to_u64(),
+        alignment: std.num.max(p[624 / 8], 16), max_x: word(p, 516), max_y: word(p, 520),
+        max_group: std.num.min(word(p, 528), word(p, 532)), shared_bytes: word(p, 512)
+    }
+}
+
+priv fn find_adapter(mut d: Driver, filter: str) needs { Api } fails { Error } {
+    let count: u32 = 64
+    let devices = Vec.filled<u64>(count.to_u64(), 0)
+    check(Api.devices(d.instance, mut count, mut devices), "EnumeratePhysicalDevices")?
+    let best: u32 = 0
+    for i in 0..count.to_u64() {
+        let a = describe(devices[i])
+        if a.api < 4198400 { continue }
+        // Avoid silently benchmarking a software ICD.
+        if filter.is_empty() {
+            if a.kind == 4 { continue }
+        } else if !a.name.contains(filter) && !(filter == "cpu" && a.kind == 4) {
+            continue
+        }
+        let rank: u32 = match a.kind { 2 => 8, 1 => 6, 3 => 4, _ => 2 }
+        let families: u32 = 64
+        let queues = Vec.filled<u32>(6 * families.to_u64(), 0)
+        Api.queues(devices[i], mut families, mut queues)
+        for j in 0..families.to_u64() {
+            let flags = queues[6 * j]
+            let score = rank + (if (flags & 1) == 0 { 1 } else { 0 })
+            if (flags & 2) != 0 && score > best {
+                best = score
+                d.physical = devices[i]
+                d.adapter = a.clone()
+                d.adapter.family = j.to_u32()
+                d.adapter.timestamp_bits = queues[6 * j + 2]
+            }
+        }
+    }
+    ensure(best > 0, "no matching Vulkan 1.1 compute GPU (select 'cpu' explicitly to use a software driver)")?
+    d.memory = Vec.filled<u64>(65, 0)
+    Api.memory(d.physical, mut d.memory)
+}
+
+priv fn connect(mut d: Driver, filter: str) needs { Api } fails { Error } {
+    let app_name: std.ffi.CStr = c"anySim"
+    let app: Vec<u64> = [0, 0, app_name.as_ptr(), 1, 0, pair(1, 4198400)]
+    defer keep(app)
+    let info = InstanceInfo { application: Api.words(app) }
+    let instance: u64 = 0
+    check(Api.instance(info, 0, mut instance), "CreateInstance")?
+    d.instance = instance
+    find_adapter(mut d, filter)?
+    let priority: Vec<u64> = [1065353216]
+    defer keep(priority)
+    let family = d.adapter.family
+    // VkDeviceQueueCreateInfo, one compute queue at priority 1.0.
+    let queue_info: Vec<u64> = [2, 0, pair(0, family), 1, Api.words(priority)]
+    defer keep(queue_info)
+    let device: u64 = 0
+    check(Api.device(d.physical, DeviceInfo { queues: Api.words(queue_info) }, 0, mut device), "CreateDevice")?
+    d.device = device
+    Api.queue(device, family, 0, mut d.queue)
+    check(Api.pool(device, PoolInfo { family }, 0, mut d.pool), "CreateCommandPool")?
+    check(Api.command(device, CommandInfo { pool: d.pool }, mut d.cmd), "AllocateCommandBuffers")?
+    check(Api.fence(device, FenceInfo {}, 0, mut d.fence), "CreateFence")?
+    if d.adapter.timestamp_bits != 0 {
+        check(Api.queries(device, QueryInfo {}, 0, mut d.queries), "CreateQueryPool")?
+    }
+}
+
+pub fn probe(filter: str) -> Adapter needs { Api } fails { Error } {
+    let d = Driver {}
+    defer dispose(d)
+    connect(mut d, filter)?
+    d.adapter.clone()
+}

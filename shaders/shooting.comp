@@ -1,0 +1,79 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "worlds.glsl"
+
+// One group per real world. Candidate c starts from that world's
+// checkpoint and occupies column parent + parents*c in the simulator.
+shared float returns[128];
+shared uint winner[128];
+shared float moves[64];
+
+void main() {
+    uint parent=groupNumber();
+    uint candidates=run.option0;
+    uint parents=run.n/candidates;
+    if (parent>=parents) return;
+    uint lane=gl_LocalInvocationIndex;
+    uint w=parent+parents*lane;
+    if (run.operation==15u) {
+        if (lane<candidates) {
+            uint key=scramble(scramble(w)^run.seed);
+            for (uint a=0u;a<INPUTS;++a) {
+                uint index=run.actions+slot(w,a);
+                float previous=io[index];
+                float u=sampleNoise(key,a);
+                // Include zero, the previous decision, a uniform proposal
+                // and local perturbations at two scales for fine control.
+                if (lane==0u) u=0.0;
+                else if (lane==1u) u=previous;
+                else if (lane%4u==2u) u=previous*0.85+0.3*u;
+                else if (lane%4u==3u) u=previous*0.95+0.055*u;
+                io[index]=clamp(u,-1.0,1.0);
+            }
+        }
+        return;
+    }
+
+    float value=-3.402823e38;
+    if (lane<candidates) {
+        vec4 totals=data[slot(w,SUMS)];
+        float success=data[slot(w,METRICS)].y;
+        float score=totals.x;
+        if (totals.y>0.0 && success==0.0) score-=float(run.option1);
+        // CartPole pays one for every active tick. Resolve equal survival
+        // times with a bounded terminal cost for predicted deflection.
+        // This is internal to shooting and leaves the real reward unchanged.
+        if (SYSTEM==4u) {
+            vec4 s=data[w];
+            vec4 predicted=vec4(s.y+0.25*s.w+0.03*s.x+0.08*s.z,0.05*s.y,0.01*s.x,0.01*s.z);
+            float cost=dot(predicted,predicted);
+            score-=cost/(1.0+cost);
+        }
+        if (totals.w==0.0 && !isinf(score) && !isnan(score)) value=score;
+    }
+    winner[lane]=lane;
+    returns[lane]=value;
+    barrier();
+    for (uint delta=64u;delta>0u;delta/=2u) {
+        if (lane<delta) {
+            uint i=lane+delta;
+            if (returns[i]>returns[lane] ||
+                (returns[i]==returns[lane] && winner[i]<winner[lane])) {
+                winner[lane]=winner[i];
+                returns[lane]=returns[i];
+            }
+        }
+        barrier();
+    }
+    if (lane<INPUTS) {
+        uint best=parent+parents*winner[0];
+        moves[lane]=io[run.actions+slot(best,lane)];
+    }
+    memoryBarrierBuffer();
+    barrier();
+    // Broadcast to all columns. On the next iteration the previous action
+    // is a warm start for every proposal. All committed states stay equal.
+    if (lane<candidates) {
+        for (uint a=0u;a<INPUTS;++a) io[run.actions+slot(w,a)]=moves[a];
+    }
+}

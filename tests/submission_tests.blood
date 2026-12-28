@@ -1,0 +1,131 @@
+namespace anysim
+
+test "world and time partitions preserve every transition through resets" {
+    provide { std.sys.Host, anysim.vk.Api, std.Unsafe } {
+        let names: Vec<str> = ["cartpole","walker","push"]
+        for name in names {
+            let s = scene_named(name)?
+            s.objective.horizon = 7
+            if name=="push" { s.solver.warm_start = 0.8 }
+            let base = Config { worlds: 137, trace_steps: 19, controller_channels: 1 }
+            let budget: u32 = if name=="cartpole" { 120 } else if name=="walker" { 11000 } else { 4100 }
+            let a = Batch.open(s,base)?
+            defer a.close()
+            let b = Batch.open(s,Config { work_limit: budget, ..base })?
+            defer b.close()
+            let module = anysim.vk.Kernel.load("build/feedback.spv")?
+            a.set_controller(module)?
+            b.set_controller(module)?
+            for control in [Control.Random, Control.Shader] {
+                let r = Rollout { control, steps: 19, record: true, seed: 8 }
+                for _i in 0..2 {
+                    a.start(r)?
+                    b.start(r)?
+                    a.wait()?
+                    b.wait()?
+                    assert b.engine.submissions()>19
+                }
+                for field in [Field.State,Field.Episode,Field.Observation,Field.Final,Field.Result,Field.Detail,
+                    Field.Totals,Field.Faults,Field.Contacts,Field.ContactCache,Field.Trace,Field.ControllerMemory] {
+                    assert same_bits(a.read(field)?,b.read(field)?)
+                }
+                a.reset(321)?
+                b.reset(321)?
+            }
+        }
+    }
+}
+
+test "partitioned host frames and ray sensors retain tensor offsets" {
+    provide { std.sys.Host, anysim.vk.Api, std.Unsafe } {
+        let sensor = Sensor { width: 31, height: 17, views: 5 }
+        let a = Batch.open(push(),Config { worlds: 133, sensor })?
+        defer a.close()
+        let b = Batch.open(push(),Config { worlds: 133, sensor, work_limit: 5300 })?
+        defer b.close()
+        let inputs = [std.f32.sin(j.to_f32()) for j in 0..266]
+        let frame = Frame.new(a.plan())
+        let tiled = Frame.new(b.plan())
+        for _i in 0..6 {
+            a.step_into(inputs,mut frame)?
+            b.step_into(inputs,mut tiled)?
+            assert b.engine.submissions()>1
+            assert frame.observation==tiled.observation && frame.result==tiled.result
+        }
+        let c = Camera { first: 118, samples: 3 }
+        a.capture(c)?
+        b.capture(c)?
+        assert b.engine.submissions()>1
+        for f in [Field.RGB,Field.Depth,Field.Labels] {
+            assert same_bits(a.read(f)?,b.read(f)?)
+        }
+    }
+}
+
+test "multiple queue pieces leave learning and predictive control unchanged" {
+    provide { std.sys.Host, anysim.vk.Api, std.Unsafe } {
+        let s = cartpole()
+        let search = Search { generations: 3, steps: 97, top: 4 }
+        let cfg = Config { worlds: 384, policies: 32, autoreset: false }
+        let a = learn(s,cfg,search)?
+        let b = learn(s,Config { work_limit: 3600, ..cfg },search)?
+        assert same_bits(a.policy.weights,b.policy.weights) && a.active_steps==b.active_steps
+        let policy = Shooting { steps: 9, lookahead: 7, candidates: 15 }
+        let x = predict(reacher(),Config { worlds: 9 },policy)?
+        let y = predict(reacher(),Config { worlds: 9, work_limit: 250 },policy)?
+        assert x.controlled.mean_return==y.controlled.mean_return
+    }
+}
+
+test "compact storage preserves learned actions, warm impulses, traces and checkpoint restores" {
+    provide { std.sys.Host, anysim.vk.Api, std.Unsafe } {
+        let names: Vec<str> = ["walker","cartpole","balance","push"]
+        for name in names {
+            let s = scene_named(name)?
+            s.objective.horizon = 11
+            if name=="push" || name=="walker" { s.solver.warm_start = 0.9 }
+            let cfg = Config { worlds: 37, seed: 63, trace_steps: 17, sequence_steps: 1, hidden: 5, snapshots: true }
+            let a = Batch.open(s,cfg)?
+            defer a.close()
+            let b = Batch.open(s,Config { compact: true, ..cfg })?
+            defer b.close()
+            let p = b.plan()
+            assert b.device_bytes()<a.device_bytes()
+            for f in [Field.Observation,Field.Final,Field.Wrenches,Field.Contacts] {
+                assert p.elements(f)==0 && b.read(f)?.len()==0
+            }
+            let frame = Frame.new(p)
+            let act = Vec.filled<f32>(p.elements(.Action),0.0)
+            assert (try b.step_into(act,mut frame)).is_err()
+            assert (try b.set_controller(anysim.vk.Kernel.load("build/feedback.spv")?)).is_err()
+            let inputs = [0.15*std.f32.cos(k.to_f32()) for k in 0..p.parameters()]
+            a.write(.Weights,inputs)?
+            b.write(.Weights,inputs)?
+            b.checkpoint()?
+            let request = Rollout { control: .Policy, steps: 17, record: true }
+            a.rollout(request)?
+            b.rollout(request)?
+            for field in [Field.State,Field.Trace,Field.ContactCache,Field.Episode,Field.Totals] {
+                assert same_bits(a.read(field)?,b.read(field)?)
+            }
+            let report = b.diagnostics()?
+            assert report.faulted_worlds_since_reset==0 && report.restarts_since_seed>=37
+            assert report.min_elapsed<=report.max_elapsed && report.max_elapsed<11
+            b.restore()?
+            b.rollout(request)?
+            assert same_bits(a.read(.Trace)?,b.read(.Trace)?)
+        }
+    }
+}
+
+test "tuner keeps a fixed transfer layout across schedule changes" {
+    provide { std.sys.Host, std.Unsafe, anysim.vk.Api } {
+        let cfg = Config { worlds: 131, fusion: 3, work_limit: 7589, compact: true }
+        let r = Rollout { control: .Random, seed: 647, steps: 9 }
+        let result = tune(push(),cfg,r,Benchmark { samples: 2, replays: 1 },.None,"")?
+        assert result.trials.len()>=2 && result.best_wall_steps_per_s>0.0
+        for trial in result.trials {
+            assert trial.exact && trial.timing.submissions_per_rollout>1
+        }
+    }
+}

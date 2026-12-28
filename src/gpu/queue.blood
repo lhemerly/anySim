@@ -1,0 +1,209 @@
+namespace anysim.vk
+
+priv const COMPUTE: u32 = 2048
+priv const TRANSFER: u32 = 4096
+priv const SHADER_RW: u32 = 96
+priv const COPY_RW: u32 = 6144
+priv const WINDOW: u64 = 4194304 // 16 MiB in float words
+
+priv fn barrier(cmd: u64, src: u32, before: u32, dst: u32, after: u32) needs { Api } {
+    let b = MemoryBarrier { src: before, dst: after }
+    Api.barrier(cmd, src, dst, 0, 1, b, 0, 0, 0, 0)
+}
+
+/// Start a reusable command list. Prior pipeline writes may have come from
+/// either a transfer or a dispatch in the preceding submission.
+pub fn Engine.begin(mut e: Engine) needs { Api } fails { Error } {
+    ensure(!e.busy, "wait for the current command list first")?
+    e.recorded = false
+    e.timing = false
+    e.current = 0
+    e.work = 0
+    e.d.cmd = e.cmd_list[0]
+    begin_piece(e)?
+}
+
+priv fn begin_piece(e: Engine) needs { Api } fails { Error } {
+    let cmd = e.d.cmd
+    check(Api.reset(cmd, 0), "ResetCommandBuffer")?
+    check(Api.begin(cmd, BeginInfo {}), "BeginCommandBuffer")?
+    barrier(cmd, COMPUTE | TRANSFER, SHADER_RW | COPY_RW, COMPUTE | TRANSFER, SHADER_RW | COPY_RW)
+}
+
+/// Bound work per queue submission, even when many dispatches are fused
+/// into a single logical request. All pieces share one timestamp interval
+/// and only the last submission signals the host fence.
+pub fn Engine.charge(mut e: Engine, work: u64, limit: u64) needs { Api } fails { Error } {
+    if e.work != 0 && e.work + work > limit { next_piece(mut e)? }
+    e.work += work
+}
+
+priv fn next_piece(mut e: Engine) needs { Api } fails { Error } {
+    check(Api.end(e.d.cmd), "EndCommandBuffer")?
+    e.current += 1
+    ensure(e.current < 16384, "request needs too many queue submissions, reduce steps or worlds")?
+    if e.current == e.cmd_list.len() {
+        let next: u64 = 0
+        check(Api.command(e.d.device,CommandInfo { pool: e.d.pool },mut next),"AllocateCommandBuffers")?
+        e.cmd_list.push(next)
+    }
+    e.d.cmd = e.cmd_list[e.current]
+    e.work = 0
+    begin_piece(e)?
+}
+
+pub fn Engine.submissions(e: Engine) -> u64 { e.current+1 }
+
+pub fn Engine.clear(mut e: Engine) needs { Api } fails { Error } {
+    let first: u64 = 0
+    while first<e.d.gpu.bytes {
+        if first>0 { next_piece(mut e)? }
+        let count = std.num.min(4*WINDOW,e.d.gpu.bytes-first)
+        Api.fill(e.d.cmd,e.d.gpu.handle,first,count,0)
+        first+=count
+    }
+    barrier(e.d.cmd, TRANSFER, COPY_RW, TRANSFER | COMPUTE, COPY_RW | SHADER_RW)
+}
+
+pub fn Engine.copy_in(mut e: Engine, src: u64, target: Span) needs { Api } fails { Error } {
+    check_span(e, target)?
+    let n = e.d.host.bytes / 4
+    ensure(src <= n && target.words <= n - src, "staging upload outside allocation")?
+    if target.words == 0 { return }
+    let first: u64 = 0
+    while first<target.words {
+        if first>0 { next_piece(mut e)? }
+        let count = std.num.min(WINDOW,target.words-first)
+        let span = CopyRegion { src: 4*(src+first), dst: 4*(target.start+first), bytes: 4*count }
+        Api.copy(e.d.cmd, e.d.host.handle, e.d.gpu.handle, 1, span)
+        first+=count
+    }
+    barrier(e.d.cmd, TRANSFER, COPY_RW, TRANSFER | COMPUTE, COPY_RW | SHADER_RW)
+}
+
+pub fn Engine.copy_out(mut e: Engine, src: Span, target: u64) needs { Api } fails { Error } {
+    check_span(e, src)?
+    let n = e.d.host.bytes / 4
+    ensure(target <= n && src.words <= n - target, "staging readback outside allocation")?
+    if src.words == 0 { return }
+    barrier(e.d.cmd, COMPUTE | TRANSFER, SHADER_RW | COPY_RW, TRANSFER, COPY_RW)
+    let first: u64 = 0
+    while first<src.words {
+        if first>0 { next_piece(mut e)? }
+        let count = std.num.min(WINDOW,src.words-first)
+        let span = CopyRegion { src: 4*(src.start+first), dst: 4*(target+first), bytes: 4*count }
+        Api.copy(e.d.cmd, e.d.gpu.handle, e.d.host.handle, 1, span)
+        first+=count
+    }
+}
+
+pub fn Engine.start_timer(mut e: Engine) needs { Api } {
+    let pool = e.d.queries
+    if pool != 0 {
+        Api.reset_queries(e.d.cmd, pool, 0, 2)
+        Api.stamp(e.d.cmd, 8192, pool, 0)
+        e.timing = true
+    }
+}
+
+pub fn Engine.stop_timer(e: Engine) needs { Api } {
+    if e.timing { Api.stamp(e.d.cmd, 8192, e.d.queries, 1) }
+}
+
+pub fn Engine.dispatch(e: Engine, pipeline: u64, groups: u32, constants: [u32]) needs { Api } fails { Error } {
+    let cmd = e.d.cmd
+    ensure(groups > 0 && pipeline < e.d.pipelines.len(), "invalid pipeline or dispatch count")?
+    ensure(constants.len() <= 32, "push constants exceed Vulkan's 128-byte minimum")?
+    // Avoid adding max_x to the work count: some drivers advertise UINT32_MAX.
+    let y = 1 + (groups - 1) / e.d.adapter.max_x
+    let x = 1 + (groups - 1) / y
+    ensure(y <= e.d.adapter.max_y, "dispatch grid exceeds device limits")?
+    Api.bind_pipeline(cmd, 1, e.d.pipelines[pipeline])
+    Api.bind_set(cmd, 1, e.d.layout, 0, 1, e.set_list, 0, 0)
+    if constants.len() > 0 { Api.constants(cmd, e.d.layout, 32, 0, 4 * constants.len().to_u32(), constants) }
+    Api.dispatch(cmd, x, y, 1)
+}
+
+pub fn Engine.depends(e: Engine) needs { Api } {
+    barrier(e.d.cmd, COMPUTE, SHADER_RW, COMPUTE, SHADER_RW)
+}
+
+pub fn Engine.end(mut e: Engine) needs { Api } fails { Error } {
+    check(Api.end(e.d.cmd), "EndCommandBuffer")?
+    e.recorded = true
+}
+
+/// Replay an immutable command buffer, without recording or a host-side wait.
+pub fn Engine.submit(mut e: Engine) needs { Api } fails { Error } {
+    ensure(e.recorded && !e.busy, "expected an idle, recorded command buffer")?
+    check(Api.reset_fence(e.d.device, 1, e.fence_list), "ResetFences")?
+    let first = Api.words(e.cmd_list)
+    for i in 0..e.submissions() {
+        let info = SubmitInfo { commands: first + 8*i }
+        let fence = if i == e.current { e.d.fence } else { 0 }
+        let status = Api.submit(e.d.queue,1,info,fence)
+        if status != 0 {
+            // A prefix can already be live. Do not allow reuse of its
+            // command buffers or staging allocation until the queue drains.
+            let _ = Api.idle(e.d.device)
+            check(status,"QueueSubmit")?
+        }
+    }
+    e.busy = true
+}
+
+pub fn Engine.wait(mut e: Engine) needs { Api } fails { Error } {
+    ensure(e.busy, "no pending command buffer")?
+    check(Api.wait(e.d.device, 1, e.fence_list, 1, std.u64.MAX), "WaitForFences")?
+    e.busy = false
+    if e.timing {
+        let times: [u64; 2] = [0, 0]
+        check(Api.results(e.d.device, e.d.queries, 0, 2, 16, mut times, 8, 3), "GetQueryPoolResults")?
+        let mask = std.u64.MAX >> (64 - e.d.adapter.timestamp_bits.to_u64())
+        let ticks = std.u64.wrapping_sub(times[1], times[0]) & mask
+        e.last_ns = (ticks.to_f64() * e.d.adapter.tick_ns.to_f64()).to_u64()
+    }
+}
+
+pub fn Engine.run(mut e: Engine) needs { Api } fails { Error } {
+    e.end()?
+    e.submit()?
+    e.wait()?
+}
+
+pub fn Engine.upload(mut e: Engine, s: Span, values: [f32]) needs { Api, std.Unsafe } fails { Error } {
+    ensure(s.words == values.len(), "wrong number of upload elements")?
+    check_span(e,s)?
+    e.reserve(std.num.min(s.words,WINDOW))?
+    let first: u64 = 0
+    while first<s.words {
+        let count = std.num.min(WINDOW,s.words-first)
+        e.put(0,values[first..first+count])?
+        e.begin()?
+        e.copy_in(0,s.sub(first,count))?
+        e.run()?
+        first+=count
+    }
+}
+
+pub fn Engine.read_into(mut e: Engine, s: Span, mut values: [f32]) needs { Api, std.Unsafe } fails { Error } {
+    ensure(s.words == values.len(), "wrong number of readback elements")?
+    check_span(e,s)?
+    e.reserve(std.num.min(s.words,WINDOW))?
+    let first: u64 = 0
+    while first<s.words {
+        let count = std.num.min(WINDOW,s.words-first)
+        e.begin()?
+        e.copy_out(s.sub(first,count),0)?
+        e.run()?
+        e.get(0,mut values[first..first+count])?
+        first+=count
+    }
+}
+
+pub fn Engine.read(mut e: Engine, s: Span) -> Vec<f32> needs { Api, std.Unsafe } fails { Error } {
+    check_span(e, s)?
+    let v = Vec.filled<f32>(s.words, 0.0)
+    e.read_into(s, mut v)?
+    v
+}

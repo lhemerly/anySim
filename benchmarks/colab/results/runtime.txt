@@ -1,0 +1,51 @@
+Colab fresh VM
+2026-12-27T23:35:39Z
+Linux 6.6.159+ x86_64
+PRETTY_NAME="Ubuntu 24.04.5 LTS"
+CPU(s):                                  2
+Model name:                              Intel(R) Xeon(R) CPU @ 2.00GHz
+Thread(s) per core:                      2
+Core(s) per socket:                      1
+Socket(s):                               1
+Hypervisor vendor:                       KVM
+max 100000
+0-1
+cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+Python 3.13.18
+uv 0.13.17 (x86_64-unknown-linux-gnu)
+ldd (Ubuntu GLIBC 2.39-0ubuntu8.13) 2.39
+{
+    "file_format_version" : "1.0.1",
+    "ICD": {
+        "library_path": "libEGL_nvidia.so.0",
+        "api_version" : "1.4.312"
+    }
+}
+ff47047313fa5746271f3aae9599ceb70de6d90aadc30b1b2142de3026fa44ad  /usr/lib64-nvidia/libEGL_nvidia.so.0
+export VK_LIBDIR=/usr/lib64-nvidia
+export VK_DRIVER_FILES=/content/anysim/egl.json
+f515ce9c456570c49794ca6ce974398cdd70789462df6c760669d23f7e7440ba  build/anysim.bin
+c48513cdd286dceb7cbe1851c3cd60d47bee88b7904367499ca96bc6e1e0f30e  build/matchbench.bin
+bdf8470b03357472bdb9f0fbb6546a8f06cc97f7de3c039a2991f18e34e5605e  build/ballistic.spv
+7637db9e415cb6b1a90a181198bc8a12bd94f6931598949982853cfa54348e3a  build/camera.spv
+cb81e0e6403f72703b511351174b09dff37e5ee18310506fc9aac92e7ac4ab4d  build/feedback.spv
+9f2527b6eab76582a5eefc18ba67c2816b1844fc154adede8aca1a0e6cb41f03  build/gait.spv
+aa76d1a738386034f6a262775b6c47593e45986cf053e99bd506246a80e17e87  build/mechanism.spv
+516265e37d8626b4c85e82c633193df325304aa47bb123ddd0af0c00981039b8  build/pace.spv
+6080314c9f13c4b75c01c554d2f215dde3ec822103776e60d30e3e26eaadfb68  build/ppo.spv
+2c42a39d772131305d739fc513da2bd4cd362b4250aadb83a44f6a217a322b23  build/rigid.spv
+77ed72291899b4590b48178e8e1baad848996294b2637b366751a4082cebfaa6  build/search.spv
+24aa57fccffce849cc7d5ffa00021c79ba115a35cc16255adc2726d79ac79d42  build/shooting.spv
+f480e67170da94d74dd802613505de8d90eea77adbc1d59354af582546425d7b  build/snapshot.spv
+f600caf0c99e23cacfd5d356a9aecf9213571aa3f08910940629fd208089fad8  build/stabilize.spv
+name, driver_version, memory.total [MiB], utilization.gpu [%], compute_cap, clocks.max.sm [MHz]
+Tesla T4, 580.82.07, 15360 MiB, 1 %, 7.5, 1590 MHz
+process_name, used_gpu_memory [MiB]
+Vulkan Instance Version: 1.3.275
+	apiVersion         = 1.4.312
+	driverVersion      = 580.82.7.0
+	deviceType         = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
+	deviceName         = Tesla T4
+4ed9f7caeddba662de7ecaec2f46fac97e298c7dada88b1909ee83e86efb8541  compat/ld-linux-x86-64.so.2
+12a36f78847e1628ccebcddf9c7f86f1103948d2fe66fe15a439abed737128f8  compat/libc.so.6
+78b478ff80d89375a81bd7acb84927c1371bbcbf162f2d17b05a65d4621c5028  compat/libm.so.6

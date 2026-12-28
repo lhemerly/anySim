@@ -1,0 +1,81 @@
+namespace anysim
+
+/// All host transfers count 32-bit elements. Scalar matrices are [channel,
+/// world] and vector matrices [slot, world, 4]. Time, if present, comes first.
+@derive(Copy, Eq)
+pub enum Field {
+    State, Episode, Goal, Scales, Result, Detail, Totals, Wrenches, Contacts, ContactCache,
+    Observation, Final, Action, Mask, Faults, Weights, Policy, Scores, ControllerMemory, Trace, RGB, Depth, Labels
+}
+
+@derive(Copy)
+priv struct Slice { binding: u64, first: u64, size: u64 }
+
+pub fn Plan.slots(p: Plan) -> u64 { if p.bodies == 0 { 1 } else { 4 * p.bodies.to_u64() } }
+pub fn Plan.parameters(p: Plan) -> u64 {
+    let h = p.hidden.to_u64()
+    let width = if h == 0 { p.observations.to_u64() } else { h }
+    (p.observations.to_u64()+1)*h + (width+1)*p.actions.to_u64()
+}
+pub fn Plan.transition(p: Plan) -> u64 { 2 * p.observations.to_u64() + p.actions.to_u64() + 8 }
+
+priv fn field(p: Plan, key: Field) -> Slice {
+    let n = p.worlds.to_u64()
+    let block = 4 * n
+    let body = if p.compact { 0 } else { p.bodies.to_u64() * block }
+    let end = p.slots() * block
+    let obs = if p.compact { 0 } else { p.observations.to_u64() * n }
+    let actions = p.actions.to_u64() * n * p.sequence_steps.to_u64()
+    let mask = 2 * obs + actions
+    let weights = mask + 2*n
+    let policies = p.policies.to_u64()
+    let center = weights + p.parameters() * policies
+    let scores = center + p.parameters()
+    let history = p.transition() * n * p.trace_steps.to_u64()
+    let pixels = p.sensor.pixels()
+    match key {
+        .State => Slice { binding: 1, first: 0, size: end }
+        .Episode => Slice { binding: 1, first: end, size: block }
+        .Goal => Slice { binding: 1, first: end + block, size: block }
+        .Scales => Slice { binding: 1, first: end + 2 * block, size: block }
+        .Result => Slice { binding: 1, first: end + 3 * block, size: block }
+        .Detail => Slice { binding: 1, first: end + 4 * block, size: block }
+        .Totals => Slice { binding: 1, first: end + 5 * block, size: block }
+        .Wrenches => Slice { binding: 1, first: end + 6 * block, size: 2 * body }
+        .Contacts => Slice { binding: 1, first: end + 6 * block + 2 * body, size: body }
+        .ContactCache => Slice { binding: 1, first: end + 6 * block + 3 * body,
+            size: (p.edges-p.joints).to_u64() * p.cache_stride.to_u64() * block }
+        .Observation => Slice { binding: 2, first: 0, size: obs }
+        .Final => Slice { binding: 2, first: obs, size: obs }
+        .Action => Slice { binding: 2, first: 2 * obs, size: actions }
+        .Mask => Slice { binding: 2, first: mask, size: n }
+        .Faults => Slice { binding: 2, first: mask+n, size: n }
+        .Weights => Slice { binding: 2, first: weights, size: p.parameters() * policies }
+        .Policy => Slice { binding: 2, first: center, size: p.parameters() }
+        .Scores => Slice { binding: 2, first: scores, size: 4 * policies + 8 }
+        .ControllerMemory => Slice { binding: 2, first: scores + 4 * policies + 8, size: n*p.controller_channels.to_u64() }
+        .Trace => Slice { binding: 3, first: 0, size: history }
+        .RGB => Slice { binding: 3, first: history, size: pixels }
+        .Depth => Slice { binding: 3, first: history + pixels, size: pixels }
+        .Labels => Slice { binding: 3, first: history + 2 * pixels, size: pixels }
+    }
+}
+
+pub fn Plan.elements(p: Plan, key: Field) -> u64 { field(p, key).size }
+
+priv fn lengths(p: Plan, model: u64) -> Vec<u64> {
+    let dyn = field(p, .ContactCache)
+    let memory = field(p, .ControllerMemory)
+    [model, dyn.first + dyn.size, memory.first + memory.size, snapshot_offset(p)+p.snapshot_words()]
+}
+
+priv fn tensor(e: anysim.vk.Engine, p: Plan, k: Field) -> anysim.vk.Span {
+    let f = field(p, k)
+    e.span(f.binding).sub(f.first, f.size)
+}
+
+/// Packed transition component in a [time, channel, world] trace.
+pub fn Plan.trace_at(p: Plan, time: u64, channel: u64, world: u64) -> u64
+    requires time < p.trace_steps.to_u64() && channel < p.transition() && world < p.worlds.to_u64() {
+    (time * p.transition() + channel) * p.worlds.to_u64() + world
+}

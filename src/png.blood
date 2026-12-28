@@ -1,0 +1,90 @@
+namespace anysim
+
+priv fn chunk(mut out: std.bytes.Bytes, kind: str, data: [u8]) {
+    let tag = std.bytes.of_str(kind)
+    out.push_u32_be(data.len().to_u32())
+    out.push_bytes(tag)
+    out.push_bytes(data)
+    out.push_u32_be(std.hash.crc32_from(std.hash.crc32(tag), data))
+}
+
+priv fn png(width: u32, height: u32, raw: [u8]) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes([137, 80, 78, 71, 13, 10, 26, 10])
+    let header = std.bytes.Bytes.new()
+    header.push_u32_be(width)
+    header.push_u32_be(height)
+    header.push_bytes([8, 2, 0, 0, 0])
+    chunk(mut bytes, "IHDR", header)
+    let compressed = std.compress.deflate.deflate_zlib(raw)
+    chunk(mut bytes, "IDAT", compressed)
+    chunk(mut bytes, "IEND", [])
+    bytes
+}
+
+priv fn pack_rgb(red: f32, green: f32, blue: f32) -> u32 {
+    red.to_u32() | (green.to_u32()<<8) | (blue.to_u32()<<16)
+}
+
+priv fn rgb_pixel(value: f32, which: Field, low: f32, high: f32) -> u32 {
+    if which == Field.RGB { return value.to_u32() }
+    if value == 0.0 { return 0 }
+    if which == Field.Labels {
+        if value == 65535.0 { return pack_rgb(54.0,220.0,135.0) }
+        if value == 1.0 { return pack_rgb(25.0,37.0,66.0) }
+        if value == 2.0 { return pack_rgb(254.0,132.0,77.0) }
+        if value == 3.0 { return pack_rgb(67.0,189.0,244.0) }
+        return (std.u32.wrapping_mul(value.to_u32(), 7818059) & 16777215) | 2105376
+    }
+    let x = std.f32.clamp((1.0/value-low)/std.num.max(high-low,0.000001),0.0,1.0)
+    if x < 0.5 { return pack_rgb(34.0+6.0*x,23.0+294.0*x,87.0+170.0*x) }
+    let t = 2.0*x-1.0
+    pack_rgb(37.0+213.0*t,170.0+63.0*t,172.0-74.0*t)
+}
+
+/// Export a tiled preview. Raw distance and segmentation tensors stay
+/// independent of this visualization's inverse depth and label palettes.
+pub fn Batch.save_png(mut b: Batch, path: str, which: Field, columns: u32)
+    needs { anysim.vk.Api, std.sys.Fs, std.Unsafe } fails { anysim.vk.Error } {
+    anysim.vk.ensure(which is .Depth | .Labels | .RGB, "expected a camera field")?
+    let sensor = b.plan().sensor
+    anysim.vk.ensure(columns > 0 && columns <= sensor.views, "invalid camera grid")?
+    let c = columns.to_u64()
+    let rows = 1+(sensor.views.to_u64()-1)/c
+    let w = sensor.width.to_u64()
+    let h = sensor.height.to_u64()
+    let width = w*c+(c-1)*2
+    let height = h*rows+(rows-1)*2
+    anysim.vk.ensure(width <= 32768 && height <= 32768 && width*height <= 67108864, "preview too large")?
+    let pixels = b.read(which)?
+    let low: f32 = 1.0e20
+    let high: f32 = 0.0
+    if which == Field.Depth {
+        for value in pixels {
+            if value > 0.0 {
+                low = std.num.min(low,1.0/value)
+                high = std.num.max(high,1.0/value)
+            }
+        }
+    }
+    let raw = std.bytes.Bytes.with_capacity(height*(3*width+1))
+    for y in 0..height {
+        raw.push_byte(0)
+        let row = y/(h+2)
+        let v = y%(h+2)
+        for x in 0..width {
+            let i = row*c+x/(w+2)
+            let u = x%(w+2)
+            let color: u32 = if i < sensor.views.to_u64() && u<w && v<h {
+                rgb_pixel(pixels[(i*h+v)*w+u], which, low, high)
+            } else { 1578258 }
+            raw.push_byte(color.to_u8())
+            raw.push_byte((color>>8).to_u8())
+            raw.push_byte((color>>16).to_u8())
+        }
+    }
+    let output = png(width.to_u32(), height.to_u32(), raw)
+    std.sys.Fs.write_atomic(path, output) catch {
+        std.sys.IoError { .. } => fail anysim.vk.Error { message: "cannot write preview to $path" }
+    }
+}

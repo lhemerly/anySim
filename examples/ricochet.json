@@ -1,0 +1,22 @@
+{
+  "gravity": {},
+  "solver": { "dt": 0.01, "substeps": 1, "ccd_events": 4 },
+  "bodies": [
+    {
+      "shape": { "type": "box", "half": { "x": 0.025, "y": 0.32, "z": 0.38 } },
+      "position": { "x": 0.525, "z": 0.4 },
+      "mass": 0
+    },
+    {
+      "shape": { "type": "box", "half": { "x": 0.025, "y": 0.32, "z": 0.38 } },
+      "position": { "x": -0.525, "z": 0.4 },
+      "mass": 0
+    },
+    {
+      "shape": { "type": "sphere", "radius": 0.05 },
+      "position": { "z": 0.4 },
+      "velocity": { "x": 250 },
+      "restitution": 1
+    }
+  ]
+}

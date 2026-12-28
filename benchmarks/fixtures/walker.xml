@@ -1,0 +1,67 @@
+<mujoco model="walker">
+  <compiler angle="radian" inertiafromgeom="false" balanceinertia="false" />
+  <option timestep="0.004166666666666667" gravity="0 0 -9.81" integrator="Euler" solver="Newton" iterations="8" tolerance="1e-8" cone="elliptic" impratio="1" ls_iterations="20" ls_tolerance="0.01" jacobian="dense">
+    <flag warmstart="disable" />
+  </option>
+  <default>
+    <geom condim="3" friction="0.8 0 0" solref="0.01 1" solimp="0.9 0.95 0.001" margin="0" />
+  </default>
+  <worldbody>
+    <geom name="floor" type="plane" size="0 0 0.1" contype="1" conaffinity="2" />
+    <body name="b1" pos="0 0 0.59">
+      <inertial pos="0 0 0" mass="3.2" diaginertia="0.0325333333333333 0.107733333333333 0.129813333333333" />
+      <freejoint name="root1" />
+      <geom name="g1" type="box" size="0.31 0.16 0.07" contype="2" conaffinity="1" />
+      <body name="b2" pos="-0.24 -0.2 -0.135">
+        <inertial pos="0 0 0" mass="0.42" diaginertia="0.00340074 0.00340074 0.00040824" />
+        <joint name="j2" type="hinge" axis="0 1 0" pos="0 0 0.135" damping="0" armature="0" frictionloss="0" limited="true" range="-0.85 0.85" />
+        <geom name="g2" type="capsule" size="0.045 0.12" contype="2" conaffinity="1" />
+        <body name="b3" pos="0 0 -0.27">
+          <inertial pos="0 0 0" mass="0.42" diaginertia="0.00340074 0.00340074 0.00040824" />
+          <joint name="j3" type="hinge" axis="0 1 0" pos="0 0 0.135" damping="0" armature="0" frictionloss="0" limited="true" range="-1.2 0.35" />
+          <geom name="g3" type="capsule" size="0.045 0.12" contype="2" conaffinity="1" />
+        </body>
+      </body>
+      <body name="b4" pos="-0.24 0.2 -0.135">
+        <inertial pos="0 0 0" mass="0.42" diaginertia="0.00340074 0.00340074 0.00040824" />
+        <joint name="j4" type="hinge" axis="0 1 0" pos="0 0 0.135" damping="0" armature="0" frictionloss="0" limited="true" range="-0.85 0.85" />
+        <geom name="g4" type="capsule" size="0.045 0.12" contype="2" conaffinity="1" />
+        <body name="b5" pos="0 0 -0.27">
+          <inertial pos="0 0 0" mass="0.42" diaginertia="0.00340074 0.00340074 0.00040824" />
+          <joint name="j5" type="hinge" axis="0 1 0" pos="0 0 0.135" damping="0" armature="0" frictionloss="0" limited="true" range="-1.2 0.35" />
+          <geom name="g5" type="capsule" size="0.045 0.12" contype="2" conaffinity="1" />
+        </body>
+      </body>
+      <body name="b6" pos="0.24 -0.2 -0.135">
+        <inertial pos="0 0 0" mass="0.42" diaginertia="0.00340074 0.00340074 0.00040824" />
+        <joint name="j6" type="hinge" axis="0 1 0" pos="0 0 0.135" damping="0" armature="0" frictionloss="0" limited="true" range="-0.85 0.85" />
+        <geom name="g6" type="capsule" size="0.045 0.12" contype="2" conaffinity="1" />
+        <body name="b7" pos="0 0 -0.27">
+          <inertial pos="0 0 0" mass="0.42" diaginertia="0.00340074 0.00340074 0.00040824" />
+          <joint name="j7" type="hinge" axis="0 1 0" pos="0 0 0.135" damping="0" armature="0" frictionloss="0" limited="true" range="-1.2 0.35" />
+          <geom name="g7" type="capsule" size="0.045 0.12" contype="2" conaffinity="1" />
+        </body>
+      </body>
+      <body name="b8" pos="0.24 0.2 -0.135">
+        <inertial pos="0 0 0" mass="0.42" diaginertia="0.00340074 0.00340074 0.00040824" />
+        <joint name="j8" type="hinge" axis="0 1 0" pos="0 0 0.135" damping="0" armature="0" frictionloss="0" limited="true" range="-0.85 0.85" />
+        <geom name="g8" type="capsule" size="0.045 0.12" contype="2" conaffinity="1" />
+        <body name="b9" pos="0 0 -0.27">
+          <inertial pos="0 0 0" mass="0.42" diaginertia="0.00340074 0.00340074 0.00040824" />
+          <joint name="j9" type="hinge" axis="0 1 0" pos="0 0 0.135" damping="0" armature="0" frictionloss="0" limited="true" range="-1.2 0.35" />
+          <geom name="g9" type="capsule" size="0.045 0.12" contype="2" conaffinity="1" />
+        </body>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="u0" joint="j2" gear="1" ctrllimited="true" ctrlrange="-1 1" />
+    <motor name="u1" joint="j3" gear="1" ctrllimited="true" ctrlrange="-1 1" />
+    <motor name="u2" joint="j4" gear="1" ctrllimited="true" ctrlrange="-1 1" />
+    <motor name="u3" joint="j5" gear="1" ctrllimited="true" ctrlrange="-1 1" />
+    <motor name="u4" joint="j6" gear="1" ctrllimited="true" ctrlrange="-1 1" />
+    <motor name="u5" joint="j7" gear="1" ctrllimited="true" ctrlrange="-1 1" />
+    <motor name="u6" joint="j8" gear="1" ctrllimited="true" ctrlrange="-1 1" />
+    <motor name="u7" joint="j9" gear="1" ctrllimited="true" ctrlrange="-1 1" />
+  </actuator>
+</mujoco>

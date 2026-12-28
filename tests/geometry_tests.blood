@@ -1,0 +1,156 @@
+namespace anysim
+
+// Independent corner projections. The device uses support radii in a
+// box basis and produces a clipped polygon or two supporting edges.
+priv fn vertices(q: Rotation, h: V3) -> Vec<V3> {
+    let points: Vec<V3> = []
+    for j in 0..8 {
+        points.push(q.apply(xyz(
+            if j%2 == 0 { h.x } else { -h.x },
+            if (j/2)%2 == 0 { h.y } else { -h.y },
+            if j<4 { h.z } else { -h.z }
+        )))
+    }
+    points
+}
+
+priv fn projection(points: [V3], axis: V3) -> f32 {
+    let span: f32 = 0.0
+    for point in points { span = std.num.max(span, point.dot(axis)) }
+    span
+}
+
+priv fn box_gap(qa: Rotation, qb: Rotation, a: V3, b: V3, offset: V3) -> (f32, bool) {
+    let pa = vertices(qa, a)
+    let pb = vertices(qb, b)
+    let base = [V3 { x: 1.0 }, V3 { y: 1.0 }, V3 { z: 1.0 }]
+    let axes: Vec<V3> = []
+    for v in base { axes.push(qa.apply(v)) }
+    for v in base { axes.push(qb.apply(v)) }
+    for u in base {
+        for v in base { axes.push(qa.apply(u).cross(qb.apply(v))) }
+    }
+    let gap: f32 = -100.0
+    let edge = false
+    for j in 0..axes.len() {
+        let v = axes[j]
+        if v.length() < 0.0001 { continue }
+        let n = v.scale(1.0/v.length())
+        let g = std.f32.abs(offset.dot(n)) - projection(pa,n) - projection(pb,n)
+        if g > gap { gap = g; edge = j>=6 }
+    }
+    (gap,edge)
+}
+
+priv fn closest_box_distance(local: V3, axis: V3, h: V3, t: f32) -> f32 {
+    let q = local.plus(axis.scale(t))
+    xyz(std.num.max(0.0,std.f32.abs(q.x)-h.x),
+        std.num.max(0.0,std.f32.abs(q.y)-h.y),
+        std.num.max(0.0,std.f32.abs(q.z)-h.z)).length()
+}
+
+// Convex minimization along the capsule axis, independent of the
+// piecewise-analytic slab calculation in the shader.
+priv fn capsule_gap(qa: Rotation, qb: Rotation, b: V3, offset: V3) -> f32 {
+    let local = qb.inverse().apply(offset.scale(-1.0))
+    let axis = qb.inverse().apply(qa.apply(V3 { z: 1.0 }))
+    let lo: f32 = -0.40
+    let hi: f32 = 0.40
+    for _j in 0..36 {
+        let u = (2.0*lo+hi)/3.0
+        let v = (lo+2.0*hi)/3.0
+        if closest_box_distance(local,axis,b,u) <= closest_box_distance(local,axis,b,v) {
+            hi = v
+        } else { lo = u }
+    }
+    closest_box_distance(local,axis,b,(lo+hi)*0.5)-0.095
+}
+
+priv fn store_rotation(mut state: [f32], j: u64, q: Rotation) {
+    state[j] = q.x
+    state[j+1] = q.y
+    state[j+2] = q.z
+    state[j+3] = q.w
+}
+
+test "oblique OBB and capsule contacts agree with independent geometry" {
+    provide { anysim.vk.Api, std.sys.Host, std.Unsafe } {
+        let h1 = xyz(0.38,0.075,0.15)
+        let h2 = xyz(0.18,0.31,0.21)
+        let n: u64 = 1021
+        let variants = [Shape.Box(h1), Shape.Capsule { radius: 0.095, half_length: 0.4 }]
+        for shape in variants {
+            let s = Scene {
+                gravity: V3 {}, solver: Solver { substeps: 1, correction: 0.0, margin: 0.0 }
+                bodies: [Body { shape }, Body { shape: .Box(h2), mass: 0.0 }]
+            }
+            let b = Batch.open(s, Config { worlds: n.to_u32() })?
+            defer b.close()
+            let x = b.read(.State)?
+            let gaps: Vec<f32> = []
+            let crossed: u64 = 0
+            for i in 0..n {
+                let t = i.to_f32()+0.5
+                let qa = Rotation.axis(xyz(1.0,std.f32.sin(t),0.63),t*0.66)
+                let qb = Rotation.axis(xyz(std.f32.cos(0.84*t),1.0,-0.96),t*2.12)
+                let offset = xyz(0.42*std.f32.sin(1.13*t),0.40*std.f32.cos(0.33*t),0.51*std.f32.sin(0.97*t))
+                store_rotation(mut x, 4*(n+i), qa)
+                store_rotation(mut x, 4*(5*n+i), qb)
+                let j = 16*n+4*i
+                x[j] = offset.x
+                x[j+1] = offset.y
+                x[j+2] = offset.z
+                if shape is .Box(_) {
+                    let (gap,edge) = box_gap(qa,qb,h1,h2,offset)
+                    if edge && gap < 0.0 { crossed += 1 }
+                    gaps.push(gap)
+                } else { gaps.push(capsule_gap(qa,qb,h2,offset)) }
+            }
+            b.write(.State,x)?
+            b.rollout(Rollout {})?
+            let d = b.read(.Detail)?
+            let inside: u64 = 0
+            for i in 0..n {
+                let contact = d[4*i+2] > 0.0
+                if contact { inside += 1 }
+                assert contact == (gaps[i] <= 0.0)
+                assert d[4*i+2] <= 4.0 && d[4*i+3] == 0.0
+            }
+            assert inside>100 && inside<n-100
+            if shape is .Box(_) { assert crossed>50 }
+        }
+    }
+}
+
+test "inclined plane matches frictionless sliding, Coulomb slip and static support" {
+    provide { anysim.vk.Api, std.sys.Host, std.Unsafe } {
+        let angle: f32 = 0.23
+        let q = Rotation.axis(V3 { y: 1.0 },angle)
+        let normal = q.apply(V3 { z: 1.0 })
+        let tangent = q.apply(V3 { x: 1.0 })
+        let materials: [f32;3] = [0.0, 0.11, 0.9]
+        for mu in materials {
+            let s = Scene {
+                solver: Solver { substeps: 4, iterations: 12 }
+                bodies: [
+                    Body { shape: .Plane, mass: 0.0, rotation: q, friction: mu },
+                    Body { shape: .Box(xyz(0.21,0.30,0.1)), position: normal.scale(0.1), rotation: q, friction: mu }
+                ]
+            }
+            let b = Batch.open(s,Config {})?
+            defer b.close()
+            b.rollout(Rollout { steps: 120 })?
+            let state = b.read(.State)?
+            let pos = xyz(state[16],state[17],state[18])
+            let vel = xyz(state[24],state[25],state[26])
+            let expected = 2.0*9.81 * std.num.max(0.0,std.f32.sin(angle)-mu*std.f32.cos(angle))
+            let measured = tangent.dot(vel)
+            std.sys.Stdio.eprintln("mu=$mu expected=$expected measured=$measured")
+            assert std.f32.abs(tangent.dot(vel)-expected)<0.002
+            assert std.f32.abs(normal.dot(pos)-0.1)<0.0006
+            assert std.f32.abs(vel.y) < 0.0003
+            assert xyz(state[28],state[29],state[30]).length() < 0.003
+            if expected == 0.0 { assert std.f32.abs(tangent.dot(pos)) < 0.0002 }
+        }
+    }
+}

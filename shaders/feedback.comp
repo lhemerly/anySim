@@ -1,0 +1,31 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "controller.glsl"
+#include "gait.glsl"
+
+// Example of a custom policy. No buffers cross the host boundary. Set
+// --channels 1 to instrument the step counter across episode boundaries.
+void control(uint w,Episode episode) {
+    if (channelCount()>0u) {
+        float steps=episode.elapsed==0u ? 0.0 : recalled(w,0u);
+        remember(w,0u,steps+1.0);
+    }
+    if (SYSTEM==4u) {
+        vec4 state=vec4(observation(w,0u),observation(w,1u),observation(w,2u),observation(w,3u));
+        action(w,0u,tanh(dot(state,vec4(0.35,1.25,4.6,2.0))));
+        return;
+    }
+    if (SYSTEM==2u && INPUTS==8u && LINKS==10u && (OUTPUTS==133u || OUTPUTS==26u)) {
+        // World-space feedback from the chassis in State, also available
+        // in tasks that expose only local velocities to learned policies.
+        vec4 q=data[slot(w,5u)];
+        float y=data[slot(w,4u)].y;
+        float yawRate=data[slot(w,7u)].z;
+        float speed=OUTPUTS==26u ? observation(w,9u) : 0.8;
+        for (uint i=0u;i<8u;++i) {
+            action(w,i,strideCommand(i,episode.elapsed,q,y,yawRate,speed));
+        }
+        return;
+    }
+    for (uint i=0u;i<INPUTS;++i) action(w,i,0.0);
+}

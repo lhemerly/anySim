@@ -1,0 +1,5 @@
+blood test --guard --engine native --timeout 120
+query-v2 test scope=workspace guard=on
+anysim.each color has disjoint dynamic endpoints (depth 0, Direct) guarded
+  pass cases=8
+ok listed=0 picked=67 executed=67 passed=67 failed=0 skipped=0 refused=0

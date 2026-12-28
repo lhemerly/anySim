@@ -1,0 +1,243 @@
+namespace anysim
+
+@derive(std.Json)
+pub struct Plan {
+    pub worlds: u32
+    pub kernel: u32
+    pub bodies: u32 = 0
+    pub tracked_body: u32 = 0
+    pub edges: u32 = 0
+    pub joints: u32 = 0
+    pub colors: u32 = 0
+    pub observations: u32 = 0
+    pub actions: u32 = 0
+    pub features: u32 = 0
+    pub substeps: u32
+    pub integrator: Integrator
+    pub iterations: u32
+    pub ccd_events: u32
+    pub cache_stride: u32 = 0
+    pub warm_start: f32
+    pub horizon: u32
+    pub trace_steps: u32
+    pub sequence_steps: u32
+    pub sensor: Sensor
+    pub policies: u32
+    pub hidden: u32
+    pub controller_channels: u32
+    pub environment: str = ""
+    pub snapshots: bool = false
+    pub compact: bool = false
+    pub autoreset: bool
+    pub group_size: u32 = 0
+    pub worlds_per_group: u32 = 0
+    pub groups: u32 = 0
+    pub fusion: u32 = 0
+    pub work_limit: u32
+}
+
+pub struct Compiled {
+    pub plan: Plan
+    pub model: Vec<f32>
+}
+
+@derive(Copy)
+priv struct Geometry {
+    kind: u32
+    dimensions: V3
+    inverse: V3
+    bound: f32
+}
+
+priv fn within(x: f32, lo: f32, hi: f32) -> bool { x >= lo && x <= hi && std.f32.is_finite(x) }
+priv fn positive(x: f32) -> bool { within(x, 0.0001, 10000.0) }
+priv fn bounded(v: V3) -> bool { within(v.length(), 0.0, 100000.0) }
+priv fn inv(x: f32) -> f32 { if x == 0.0 { 0.0 } else { 1.0 / x } }
+priv fn toggle(value: bool) -> f32 { if value { 1.0 } else { 0.0 } }
+
+priv fn geometry(b: Body, i: u64) -> Geometry fails { anysim.vk.Error } {
+    let m = b.mass
+    anysim.vk.ensure(m == 0.0 || within(m, 0.00001, 1000000.0), "bad mass on body $i")?
+    anysim.vk.ensure(within(b.rotation.norm(), 0.000001, 100000.0) && bounded(b.position), "bad pose on body $i")?
+    anysim.vk.ensure(bounded(b.velocity) && bounded(b.spin), "bad velocity on body $i")?
+    if m == 0.0 {
+        anysim.vk.ensure(b.velocity.length() + b.spin.length() == 0.0, "static body $i cannot move")?
+    }
+    anysim.vk.ensure(within(b.friction, 0.0, 100.0) && within(b.restitution, 0.0, 1.0), "bad material on body $i")?
+    anysim.vk.ensure(within(b.drag, 0.0, 10000.0) && within(b.angular_drag, 0.0, 10000.0), "bad drag on body $i")?
+    match b.shape {
+        .Plane => {
+            anysim.vk.ensure(m == 0.0, "plane $i requires zero mass")?
+            Geometry { kind: 0, dimensions: V3 {}, inverse: V3 {}, bound: 0.0 }
+        }
+        .Sphere(r) => {
+            anysim.vk.ensure(positive(r), "bad sphere radius on body $i")?
+            let a = inv(0.4 * m * r * r)
+            Geometry { kind: 1, dimensions: V3 { x: r }, inverse: xyz(a, a, a), bound: r }
+        }
+        .Capsule { radius, half_length } => {
+            let r = radius
+            let h = half_length
+            anysim.vk.ensure(positive(r) && positive(h), "bad capsule dimensions on body $i")?
+            // Solid cylinder plus two hemispheres. The cross term comes
+            // from each hemisphere's centroid, 3r/8 beyond the end plane.
+            let tube = m * (3.0 * h) / (3.0 * h + 2.0 * r)
+            let caps = m - tube
+            let side = tube * (h * h / 3.0 + r * r / 4.0) + caps * (0.4 * r * r + h * h + 0.75 * h * r)
+            let axial = (0.5 * tube + 0.4 * caps) * r * r
+            Geometry { kind: 2, dimensions: xyz(r, h, 0.0), inverse: xyz(inv(side), inv(side), inv(axial)), bound: r + h }
+        }
+        .Box(v) => {
+            anysim.vk.ensure(positive(v.x) && positive(v.y) && positive(v.z), "bad box half extents on body $i")?
+            let a = v.x * v.x
+            let c = v.y * v.y
+            let d = v.z * v.z
+            let k = inv(m) * 3.0
+            Geometry { kind: 3, dimensions: v, inverse: xyz(k / (c + d), k / (a + d), k / (a + c)), bound: v.length() }
+        }
+    }
+}
+
+priv fn validate(s: Scene, c: Config) fails { anysim.vk.Error } {
+    let f = s.solver
+    let g = s.objective
+    let r = s.noise
+    anysim.vk.ensure(c.worlds > 0 && c.worlds <= 4194304, "worlds must be in 1..4194304")?
+    anysim.vk.ensure(c.work_limit > 0, "work_limit must be positive")?
+    anysim.vk.ensure(c.policies > 0 && c.policies <= c.worlds && c.worlds % c.policies == 0, "policies must divide worlds")?
+    anysim.vk.ensure(c.trace_steps <= 65536 && c.sequence_steps <= 65536 && c.fusion <= 1024, "trace, sequence or fusion limit exceeded")?
+    anysim.vk.ensure(c.controller_channels <= 65536, "too many controller channels")?
+    anysim.vk.ensure(c.hidden <= 128, "hidden width must be in 0..128")?
+    let v = c.sensor
+    anysim.vk.ensure(v.width <= 16384 && v.height <= 16384 && v.views <= c.worlds, "invalid sensor resolution or view count")?
+    anysim.vk.ensure((v.views == 0 && v.width == 0 && v.height == 0) || v.pixels() > 0, "specify width, height and views together")?
+    anysim.vk.ensure(bounded(s.gravity) && within(f.dt, 0.000001, 0.2), "invalid gravity or control interval")?
+    anysim.vk.ensure(f.substeps > 0 && f.substeps <= 128 && f.iterations > 0 && f.iterations <= 128, "substeps and iterations must be in 1..128")?
+    anysim.vk.ensure(f.ccd_events <= 8 && (f.ccd_events == 0 || task_id(g.task) < 4), "ccd_events must be 0..8 for rigid bodies, 0 for reduced coordinates")?
+    anysim.vk.ensure(within(f.warm_start, 0.0, 1.0), "warm_start must be in [0, 1]")?
+    anysim.vk.ensure(within(f.slop, 0.0, 1.0) && within(f.margin, 0.0, 1.0), "bad slop or contact margin")?
+    anysim.vk.ensure(within(f.correction, 0.0, 1.0) && within(f.recovery, 0.0, 1000.0), "bad penetration correction")?
+    anysim.vk.ensure(within(f.joint_correction ?? 0.0, 0.0, 2.0), "bad joint correction")?
+    anysim.vk.ensure(within(f.bounce_threshold, 0.0, 10000.0), "bad bounce threshold")?
+    anysim.vk.ensure(bounded(g.target) && within(g.radius, 0.0, 10000.0), "invalid goal")?
+    anysim.vk.ensure(within(g.min_height, -100000.0, 100000.0) && within(g.effort_cost, 0.0, 10000.0), "invalid objective")?
+    anysim.vk.ensure(within(r.dynamics, 0.0, 0.95) && within(r.velocity, 0.0, 1000.0), "invalid noise scale")?
+    anysim.vk.ensure(within(r.target, 0.0, 10000.0) && within(r.translation, 0.0, 10000.0), "invalid spawn noise")?
+}
+
+priv fn vec4(mut bank: Vec<f32>, a: f32, b: f32, c: f32, d: f32) {
+    bank.push(a)
+    bank.push(b)
+    bank.push(c)
+    bank.push(d)
+}
+priv fn emit(mut bank: Vec<f32>, v: V3, w: f32) { vec4(mut bank, v.x, v.y, v.z, w) }
+
+priv fn header(s: Scene) -> Vec<f32> {
+    let f = s.solver
+    let g = s.objective
+    let r = s.noise
+    let bank: Vec<f32> = []
+    emit(mut bank, s.gravity, f.dt)
+    vec4(mut bank, f.slop, f.margin, f.correction, f.bounce_threshold)
+    emit(mut bank, g.target, g.radius)
+    vec4(mut bank, g.effort_cost, g.min_height, f.recovery, g.body.to_f32())
+    vec4(mut bank, r.dynamics, r.velocity, r.translation, r.target)
+    vec4(mut bank, s.joints.len().to_f32(), s.drives.len().to_f32(), f.warm_start, 0.0)
+    bank
+}
+
+priv fn task_id(t: Task) -> u32 {
+    match t {
+        .Free => 0, .Reach => 1, .Run => 2, .Balance => 3,
+        .CartPole => 4, .Pendulum => 5, .Reacher => 6
+    }
+}
+
+priv fn workers(p: Plan) -> u32 {
+    if p.kernel >= 4 { 1 } else { std.num.max(p.hidden, std.num.max(p.bodies, std.num.max(p.edges, p.actions))) }
+}
+
+priv fn pack(mut p: Plan, size: u32) {
+    p.group_size = size
+    p.worlds_per_group = size / workers(p)
+    p.groups = 1 + (p.worlds - 1) / p.worlds_per_group
+}
+
+/// Each workgroup is transposed as [worker, world]. Larger graphs need
+/// several waves to share work. Small graphs benefit from fewer barriers.
+priv fn schedule(mut p: Plan, cfg: Config) fails { anysim.vk.Error } {
+    let analytical = p.kernel >= 4
+    let width = workers(p)
+    let size: u32 = if analytical || (width <= 4 && p.joints == 0) { 32 } else if width >= 12 { 128 } else { 64 }
+    while size < width { size *= 2 }
+    if cfg.group_size != 0 { size = cfg.group_size }
+    anysim.vk.ensure(size >= width && size <= 1024 && size % 32 == 0, "workgroup must cover the scene and be a multiple of 32")?
+    pack(mut p,size)
+    if cfg.fusion != 0 { p.fusion = cfg.fusion }
+    else if analytical { p.fusion = 256 }
+    else {
+        // Shorten large dispatches on a shared desktop GPU. This is a work
+        // estimate, not a time guarantee. The user can override it.
+        let target: u64 = if p.colors <= 2 { 64 } else if p.colors <= 4 { 32 } else if p.colors <= 12 { 16 } else { 8 }
+        let work = p.worlds.to_u64() * std.num.max(1,p.edges.to_u64()) * p.iterations.to_u64() *
+            p.substeps.to_u64() * (1+p.ccd_events.to_u64())
+        p.fusion = std.num.clamp(250000000/work,1,target).to_u32()
+    }
+}
+
+pub fn compile(scene: Scene, config: Config) -> Compiled fails { anysim.vk.Error } {
+    validate(scene, config)?
+    let s = scene.solver
+    let p = Plan {
+        worlds: config.worlds, kernel: task_id(scene.objective.task), substeps: s.substeps, integrator: s.integrator,
+        work_limit: config.work_limit, compact: config.compact,
+        iterations: s.iterations, ccd_events: s.ccd_events, horizon: scene.objective.horizon, trace_steps: config.trace_steps,
+        sequence_steps: if config.sequence_steps == 0 { std.num.max(1,config.trace_steps) } else { config.sequence_steps },
+        policies: config.policies, hidden: config.hidden, autoreset: config.autoreset, sensor: config.sensor,
+        controller_channels: config.controller_channels, warm_start: s.warm_start, snapshots: config.snapshots
+    }
+    let data = header(scene)
+    if p.kernel >= 4 {
+        anysim.vk.ensure(s.integrator is .Auto | .Rk4, "reduced-coordinate scenes use RK4")?
+        p.integrator = .Rk4
+        anysim.vk.ensure(scene.bodies.is_empty() && scene.joints.is_empty() && scene.drives.is_empty(), "reduced-coordinate task already defines its mechanism")?
+        p.actions = if p.kernel == 6 { 2 } else { 1 }
+        p.observations = if p.kernel == 6 { 10 } else if p.kernel == 5 { 3 } else { 4 }
+    } else {
+        build_graph(scene, mut p, mut data)?
+        p.tracked_body = scene.objective.body
+        p.joints = scene.joints.len().to_u32()
+        if p.integrator == Integrator.Auto {
+            p.integrator = if p.edges == p.joints { .Midpoint } else { .Symplectic }
+        }
+        anysim.vk.ensure(p.integrator != Integrator.Rk4, "RK4 is only available for reduced coordinates")?
+        let half = p.integrator == Integrator.Midpoint
+        anysim.vk.ensure(!half || p.ccd_events == 0 || p.edges == p.joints, "swept contacts need the symplectic integrator")?
+        data[23] = s.joint_correction ?? (if half { 1.0 } else { s.correction })
+        if s.warm_start > 0.0 && p.edges > p.joints {
+            // Header, then a witness and an impulse per possible contact point.
+            let points: u32 = if (p.features & (8 | 32768)) != 0 { 4 }
+                else if (p.features & (4 | 1024 | 2048)) != 0 { 2 } else { 1 }
+            p.cache_stride = 1 + 2*points
+        }
+    }
+    if config.environment is .Some(env) {
+        anysim.vk.ensure(p.bodies > 0 && env.task == scene.objective.task && env.bodies == p.bodies &&
+            env.actions == p.actions, "custom environment does not match the rigid scene")?
+        anysim.vk.ensure(env.observations >= 1 && env.observations <= 4096, "environment needs 1..4096 observations")?
+        anysim.vk.ensure(env.module.ends_with(".spv") && !env.module.contains("/"), "expected a module filename in the kernel directory")?
+        p.observations = env.observations
+        p.environment = env.module.clone()
+    }
+    anysim.vk.ensure(p.actions > 0 || p.hidden == 0, "a neural policy requires actuators")?
+    // Large rigid worlds can be paged across PCIe on a shared device.
+    // Shorten the submission independently of the chosen fusion depth.
+    let dyn = field(p,.ContactCache)
+    let working_set = dyn.first+dyn.size+2*p.elements(.Observation)
+    if p.bodies>0 && working_set>134217728 {
+        p.work_limit = std.num.min(p.work_limit,33554432)
+    }
+    schedule(mut p, config)?
+    Compiled { plan: p, model: data }
+}

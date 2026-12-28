@@ -1,0 +1,57 @@
+namespace anysim
+
+test "camera measures ray distances, keeps per-world labels and preserves traces" {
+    provide { std.sys.Host, anysim.vk.Api, std.Unsafe } {
+        let sensor = Sensor { width: 49, height: 33, views: 3 }
+        let cfg = Config { worlds: 5, trace_steps: 4, sensor }
+        let s = Scene { bodies: [sphere(0.25, V3 {})], gravity: V3 {} }
+        let b = Batch.open(s, cfg)?
+        defer b.close()
+        let x = b.read(.State)?
+        x[4+1] = -0.5
+        x[12] = 4.0
+        b.write(.State, x)?
+        b.rollout(Rollout { steps: 4, record: true })?
+        let tape = b.read(.Trace)?
+        let c = Camera { eye: V3 { y: -2.0 }, target: V3 {}, first: 1 }
+        b.capture(c)?
+        let d = b.read(.Depth)?
+        let labels = b.read(.Labels)?
+        let rgb = b.read(.RGB)?
+        let plane: u64 = 49*33
+        let k = plane/2
+        assert near(d[k], 1.25, 0.00001)
+        assert near(d[k+plane], 1.75, 0.00001)
+        assert d[k+2*plane] == 0.0
+        assert labels[k] == 1.0 && labels[k+plane] == 1.0 && labels[k+2*plane] == 0.0
+        assert rgb[k] != rgb[k+2*plane]
+        for sample in rgb { assert sample >= 0.0 && sample <= 16777215.0 }
+        assert b.read(.State)? == x
+        assert b.read(.Trace)? == tape
+        b.capture(Camera { samples: 4, ..c })?
+        assert b.read(.Depth)? == d
+        assert b.read(.Labels)? == labels
+        assert b.read(.RGB)? != rgb
+        assert (try b.capture(Camera { first: 3, ..c })).is_err()
+        assert (try b.capture(Camera { up: V3 { y: 1.0 }, ..c })).is_err()
+    }
+}
+
+test "camera follows translated bodies with no cross-world contamination" {
+    provide { std.sys.Host, anysim.vk.Api, std.Unsafe } {
+        let sensor = Sensor { width: 17, height: 17, views: 2 }
+        let cfg = Config { worlds: 2, sensor }
+        let shape = Shape.Capsule { radius: 0.1, half_length: 0.4 }
+        let b = Batch.open(Scene { bodies: [Body { shape }] }, cfg)?
+        defer b.close()
+        let x = b.read(.State)?
+        x[4] = 5.0
+        b.write(.State, x)?
+        b.capture(Camera { eye: V3 { y: -1.0 }, target: V3 {}, follow: 0 })?
+        let d = b.read(.Depth)?
+        assert near(d[144], 0.9, 0.00001)
+        assert near(d[144+289], 0.9, 0.00001)
+        let labels = b.read(.Labels)?
+        for i in 0..289 { assert labels[i] == labels[i+289] }
+    }
+}

@@ -1,0 +1,155 @@
+namespace anysim
+
+// Independent double-precision trajectories. Use a finer grid and
+// algebraic elimination, while the GPU directly inverts a mass block.
+@derive(Copy)
+priv struct Reference { x: f64, y: f64, u: f64, v: f64 }
+
+priv fn combine(a: Reference, b: Reference, h: f64) -> Reference {
+    Reference { x: a.x+h*b.x, y: a.y+h*b.y, u: a.u+h*b.u, v: a.v+h*b.v }
+}
+
+priv fn rhs(t: Task, p: Reference, f: f64, g: f64) -> Reference {
+    if t == Task.Reach { return swing_rhs(p, f) }
+    let c = std.f64.cos(p.y)
+    let s = std.f64.sin(p.y)
+    if t == Task.CartPole {
+        let temp = (10.0*f + 0.05*p.v*p.v*s) / 1.1
+        let dd = (9.8*s-c*temp)/(0.5*(4.0/3.0-0.1*c*c/1.1))
+        return Reference { x: p.u, y: p.v, u: temp-0.05*dd*c/1.1, v: dd }
+    }
+    if t == Task.Pendulum {
+        return Reference { x: p.u, y: 0.0, u: 15.0*std.f64.sin(p.x)+6.0*f, v: 0.0 }
+    }
+    // Each horizontal arm link has mass 1, length l and inertia l^2 / 12.
+    let l: f64 = 0.5
+    let inertia = l*l/12.0
+    let com = 0.5*l
+    let a = 2.0*inertia + 2.0*com*com + l*l + 2.0*l*com*c
+    let b = inertia + com*com + l*com*c
+    let d = inertia + com*com
+    let w = 2.0*f - 0.08*p.u + l*com*s*p.v*(2.0*p.u+p.v)
+    let z = 2.0*g - 0.08*p.v - l*com*s*p.u*p.u
+    let dv = (z-w*b/a)/(d-b*b/a)
+    Reference { x: p.u, y: p.v, u: (w-b*dv)/a, v: dv }
+}
+
+// Independent Lagrangian equations for the two 3D swing-up capsules in
+// their common motion plane. Use absolute angles from downward vertical.
+priv fn swing_rhs(p: Reference, action: f64) -> Reference {
+    let length: f64 = 0.5
+    let d = length/2.0
+    let mass: f64 = 0.42
+    let radius: f64 = 0.045
+    let half: f64 = 0.20
+    let ends = mass * (4.0*radius) / (6.0*half+4.0*radius)
+    let i = (mass-ends)*(4.0*half*half+3.0*radius*radius)/12.0 +
+        ends*(half*half+0.75*radius*half+0.4*radius*radius)
+    let b = mass*length*d
+    let cross = b*std.f64.sin(p.x-p.y)
+    let m22 = i + mass*d*d
+    let m11 = m22 + mass*length*length
+    let m12 = b*std.f64.cos(p.x-p.y)
+    let a = -2.75*action - cross*p.v*p.v - mass*9.81*(length+d)*std.f64.sin(p.x)
+    let c =  2.75*action + cross*p.u*p.u - mass*9.81*d*std.f64.sin(p.y)
+    let v = (c-a*m12/m11)/(m22-m12*m12/m11)
+    Reference { x: p.u, y: p.v, u: (a-m12*v)/m11, v }
+}
+
+priv fn reference(t: Task, start: Reference, f: f64, g: f64, dt: f64) -> Reference {
+    let p = start
+    let h = dt / 32.0
+    for _i in 0..32 {
+        let a = rhs(t, p, f, g)
+        let b = rhs(t, combine(p, a, h/2.0), f, g)
+        let c = rhs(t, combine(p, b, h/2.0), f, g)
+        let d = rhs(t, combine(p, c, h), f, g)
+        p = combine(combine(combine(combine(p, a, h/6.0), b, h/3.0), c, h/3.0), d, h/6.0)
+        if t == Task.Pendulum { p.u = std.f64.clamp(p.u, -8.0, 8.0) }
+    }
+    if t != Task.CartPole {
+        p.x = std.f64.rem_euclid(p.x + std.f64.PI, std.f64.TAU) - std.f64.PI
+        p.y = std.f64.rem_euclid(p.y + std.f64.PI, std.f64.TAU) - std.f64.PI
+    }
+    p
+}
+
+test "RK4 agrees with 32x float64 reference over varied controls" {
+    provide { anysim.vk.Api, std.sys.Host, std.Unsafe } {
+        let names: Vec<str> = ["cartpole","pendulum","reacher"]
+        for name in names {
+            let s = scene_named(name)?
+            let b = Batch.open(s, Config { worlds: 17, trace_steps: 12 })?
+            defer b.close()
+            let n: u64 = 17
+            let dim = b.plan().actions.to_u64()
+            let input = Vec.filled<f32>(n*dim*12, 0.0)
+            for j in 0..input.len() {
+                input[j] = 0.12*std.f32.sin(0.37*j.to_f32())
+            }
+            let x = b.read(.State)?
+            for item in mut x { item *= 0.18 }
+            b.write(.State, x)?
+            b.write(.Action, input)?
+            b.rollout(Rollout { control: .Sequence, steps: 12 })?
+            let y = b.read(.State)?
+            for i in 0..n {
+                let j = 4*i
+                let p = Reference { x: x[j].to_f64(), y: x[j+1].to_f64(), u: x[j+2].to_f64(), v: x[j+3].to_f64() }
+                for step in 0..12 {
+                    let off = n*dim*step+i
+                    let f = input[off].to_f64()
+                    let g = if dim == 2 { input[off+n].to_f64() } else { 0.0 }
+                    p = reference(s.objective.task, p, f, g, s.solver.dt.to_f64())
+                }
+                assert std.f64.abs(y[j].to_f64()-p.x) < 0.000015
+                assert std.f64.abs(y[j+1].to_f64()-p.y) < 0.000015
+                assert std.f64.abs(y[j+2].to_f64()-p.u) < 0.00003
+                assert std.f64.abs(y[j+3].to_f64()-p.v) < 0.00003
+            }
+        }
+    }
+}
+
+priv fn swing_error(substeps: u32, integrator: Integrator) -> f64 needs { std.sys.Fs, std.Unsafe, anysim.vk.Api } fails { anysim.vk.Error } {
+    let s = swingup()
+    s.noise = Randomization {}
+    s.objective = Objective {}
+    s.bodies[1].angular_drag = 0.0
+    s.bodies[2].angular_drag = 0.0
+    s.solver.substeps = substeps
+    s.solver.iterations = 8
+    s.solver.integrator = integrator
+    let b = Batch.open(s, Config { trace_steps: 90 })?
+    defer b.close()
+    let p = b.plan()
+    let a = [0.07*std.f32.sin(0.21*t.to_f32()) for t in 0..90]
+    b.write(.Action, a)?
+    b.rollout(Rollout { steps: 90, control: .Sequence, record: true })?
+    let tape = b.read(.Trace)?
+    let r = Reference { x: 0.18, y: 0.12, u: 0.0, v: 0.0 }
+    let worst: f64 = 0.0
+    for t in 0..90 {
+        r = reference(.Reach, r, a[t].to_f64(), 0.0, 1.0/60.0)
+        let first = p.trace_at(t, p.observations.to_u64()+1, 0)
+        let x = 2.0*std.f64.atan2(tape[first+17].to_f64(), tape[first+19].to_f64())
+        let y = 2.0*std.f64.atan2(tape[first+30].to_f64(), tape[first+32].to_f64())
+        worst = std.num.max(worst, std.f64.abs(x-r.x))
+        worst = std.num.max(worst, std.f64.abs(y-r.y))
+    }
+    worst
+}
+
+test "3D powered two-link mechanism converges toward the independent planar solution" {
+    provide { std.sys.Host, anysim.vk.Api, std.Unsafe } {
+        let one = swing_error(1, .Midpoint)?
+        let two = swing_error(2, .Midpoint)?
+        let four = swing_error(4, .Auto)?
+        let eight = swing_error(8, .Midpoint)?
+        let symplectic = swing_error(8, .Symplectic)?
+        std.sys.Stdio.eprintln("peak angular errors in radians, split 1/2/4/8 = $one $two $four $eight, symplectic 8 = $symplectic")
+        assert two < one*0.35 && four < two*0.35 && eight < four*0.4
+        assert eight < 0.00025
+        assert eight < symplectic*0.1
+    }
+}

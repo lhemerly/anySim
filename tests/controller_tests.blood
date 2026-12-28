@@ -1,0 +1,91 @@
+namespace anysim
+
+test "custom Vulkan controller runs on the current observation and resets its memory" {
+    provide { anysim.vk.Api, std.Unsafe, std.sys.Host } {
+        let s = cartpole()
+        s.objective.horizon = 11
+        let b = Batch.open(s, Config { worlds: 129, controller_channels: 1, trace_steps: 30 })?
+        defer b.close()
+        let request = Rollout { control: .Shader, steps: 30, record: true }
+        assert (try b.rollout(request)).is_err()
+        b.set_controller(anysim.vk.Kernel.load("build/feedback.spv")?)?
+        b.rollout(request)?
+        let p = b.plan()
+        let tape = b.read(.Trace)?
+        let counts = b.read(.ControllerMemory)?
+        for world in 0..129 {
+            assert counts[world] == 8.0
+            for time in 0..30 {
+                let x = tape[p.trace_at(time, 0, world)]
+                let u = tape[p.trace_at(time, 1, world)]
+                let q = tape[p.trace_at(time, 2, world)]
+                let v = tape[p.trace_at(time, 3, world)]
+                let f = std.f32.tanh(0.35*x+1.25*u+4.6*q+2.0*v)
+                assert near(tape[p.trace_at(time, 4, world)], f, 0.00001)
+            }
+        }
+        let x = b.read(.State)?
+        let r = b.diagnostics()?
+        assert r.time_limits == 2*129 && r.terminations == 0 && r.reward_sum == 30.0*129.0
+        b.reset(42)?
+        b.rollout(request)?
+        assert b.read(.State)? == x
+    }
+}
+
+priv fn hidden_value(tape: [f32], p: Plan, weights: [f32], w: u64, t: u64, h: u64) -> f64 {
+    let o = p.observations.to_u64()
+    let base = (o+1)*h
+    let z = weights[base+o].to_f64()
+    for i in 0..o {
+        z += weights[base+i].to_f64()*tape[p.trace_at(t, i, w)].to_f64()
+    }
+    std.f64.tanh(z)
+}
+
+test "fused neural inference agrees with a float64 evaluation of the recorded input" {
+    provide { anysim.vk.Api, std.Unsafe, std.sys.Host } {
+        let names: Vec<str> = ["cartpole","reacher","push","walker"]
+        for name in names {
+            let scene = scene_named(name)?
+            let b = Batch.open(scene, Config { worlds: 21, hidden: 7, trace_steps: 5 })?
+            defer b.close()
+            let p = b.plan()
+            let weights = [0.18*std.f32.sin(i.to_f32()*0.31) for i in 0..p.parameters()]
+            b.write(.Weights, weights)?
+            b.rollout(Rollout { control: .Policy, record: true, steps: 5 })?
+            let tape = b.read(.Trace)?
+            let h = p.hidden.to_u64()
+            let o = p.observations.to_u64()
+            for t in 0..5 {
+                for w in 0..21 {
+                    for a in 0..p.actions.to_u64() {
+                        let off = (o+1)*h+(h+1)*a
+                        let v = weights[off+h].to_f64()
+                        for j in 0..h {
+                            v += weights[off+j].to_f64()*hidden_value(tape,p,weights,w,t,j)
+                        }
+                        let u = tape[p.trace_at(t, o+a, w)].to_f64()
+                        assert std.f64.abs(std.f64.tanh(v)-u) < 0.00001
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "feedback gait walks forward on held-out randomized worlds" {
+    provide { anysim.vk.Api, std.Unsafe, std.sys.Host } {
+        let b = Batch.open(walker(), Config { worlds: 256, seed: 3618 })?
+        defer b.close()
+        b.set_controller(anysim.vk.Kernel.load("build/feedback.spv")?)?
+        b.rollout(Rollout { control: .Shader, steps: 599 })?
+        let d = b.diagnostics()?
+        assert d.numerical_faults == 0 && d.terminations == 0
+        if d.tracked is .Some(t) {
+            assert t.mean_position.x > 7.0
+            assert t.mean_abs_y < 0.10
+            assert t.min_z > 0.48
+        } else { assert false }
+    }
+}

@@ -1,0 +1,204 @@
+namespace anysim
+
+/// One population consists of paired positive/negative perturbations. Each
+/// candidate gets the same set of initial conditions within a generation.
+@derive(Copy, std.Json)
+pub struct Search {
+    pub generations: u32 = 48
+    pub top: u32 = 16
+    pub sigma: f32 = 0.25
+    pub learning_rate: f32 = 0.18
+    pub steps: u32 = 500
+    pub seed: u32 = 42
+    pub initialize_hidden: bool = true
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Policy {
+    pub task: Task
+    pub environment: str = ""
+    pub inputs: u32
+    pub outputs: u32
+    pub hidden: u32 = 0
+    pub weights: Vec<f32>
+}
+
+@derive(Copy, std.Json)
+pub struct Evaluation {
+    pub seed: u32
+    pub worlds: u32
+    pub mean_return: f64
+    pub mean_length: f64
+    pub terminated: u64
+    pub timed_out: u64
+    pub final_successes: u64
+}
+
+@derive(std.Json)
+pub struct Learning {
+    pub search: Search
+    pub plan: Plan
+    pub adapter: anysim.vk.Adapter
+    pub wall_ns: u64
+    pub device_ns: u64
+    pub active_steps: u64
+    pub last_elite_mean: f32
+    pub zero: Evaluation
+    pub trained: Evaluation
+    pub policy: Policy
+}
+
+pub fn Batch.install(mut b: Batch, policy: Policy) needs { anysim.vk.Api, std.Unsafe } fails { anysim.vk.Error } {
+    anysim.vk.ensure(policy.environment == b.shape.environment && task_id(policy.task) == b.shape.kernel && policy.inputs == b.shape.observations &&
+        policy.outputs == b.shape.actions && policy.hidden == b.shape.hidden && b.shape.policies == 1, "policy does not match scene dimensions")?
+    b.write(.Weights, policy.weights)?
+}
+
+priv fn validate_search(p: Plan, s: Search) fails { anysim.vk.Error } {
+    anysim.vk.ensure(!p.autoreset, "policy search evaluates one episode per world, disable autoreset")?
+    anysim.vk.ensure(p.policies >= 2 && p.policies <= 256 && p.policies % 2 == 0, "use 2..256 paired policies")?
+    anysim.vk.ensure(s.top > 0 && s.top <= p.policies / 2, "top must be in 1..policies/2")?
+    anysim.vk.ensure(s.generations > 0 && s.generations <= 4096 && s.steps > 0 && s.steps <= 65536, "invalid generations or step count")?
+    anysim.vk.ensure(within(s.sigma, 0.00001, 10.0) && within(s.learning_rate, 0.00001, 10.0), "invalid search scales")?
+    anysim.vk.ensure(p.actions > 0 && p.kernel != 0, "policy search needs actions and an objective")?
+}
+
+priv fn search_pass(b: Batch, kernel: u64, s: Search, generation: u32, op: u32, groups: u32)
+    needs { anysim.vk.Api } fails { anysim.vk.Error } {
+    let seed = std.u32.wrapping_add(s.seed, generation)
+    let push = constants(b.shape, op, generation, s.top, seed ^ 2654435769, 0)
+    push[14] = s.sigma.to_bits()
+    push[15] = s.learning_rate.to_bits()
+    b.engine.dispatch(kernel, groups, push)?
+    b.engine.depends()
+}
+
+priv fn train_generation(mut b: Batch, kernel: u64, s: Search, generation: u32) needs { anysim.vk.Api } fails { anysim.vk.Error } {
+    let p = b.shape
+    let d = p.parameters().to_u32()
+    let count = d * (p.policies / 2)
+    if generation == 0 && p.hidden != 0 && s.initialize_hidden {
+        search_pass(b, kernel, s, generation, 13, 1 + (p.hidden*(p.observations+1)-1)/128)?
+    }
+    search_pass(b, kernel, s, generation, 8, 1 + (count - 1) / 128)?
+    let seed = std.u32.wrapping_add(s.seed, generation)
+    reset_dispatch(mut b.engine,p,b.simulation,constants(p,0,1,0,seed,4))?
+    b.engine.depends()
+    dispatch_rollout(mut b, Rollout { steps: s.steps, control: .Policy })?
+    b.engine.depends()
+    search_pass(b, kernel, s, generation, 9, p.policies)?
+    search_pass(b, kernel, s, generation, 10, 1)?
+    search_pass(b, kernel, s, generation, 11, 1 + (d - 1) / 128)?
+}
+
+/// Learn on-device. The center policy lives in Field.Policy. No world
+/// observations, gradients or parameters are staged during the search.
+pub fn Batch.train(mut b: Batch, s: Search, kernel: anysim.vk.Kernel) -> (u64, u64) needs { anysim.vk.Api } fails { anysim.vk.Error } {
+    validate_search(b.shape, s)?
+    let keys = specialization(b.shape)
+    keys[0] = 128
+    let id = b.engine.replace(b.search,kernel,keys)?
+    b.search = .Some(id)
+    b.cached = .None
+    let begin = std.perf.now_ns()
+    let ns: u64 = 0
+    let gen: u32 = 0
+    // Separate longer rigid-body searches into short queue submissions.
+    let width: u32 = if b.shape.kernel >= 4 { 16 } else { 1 }
+    while gen < s.generations {
+        b.engine.begin()?
+        b.engine.start_timer()
+        let end = std.num.min(gen + width, s.generations)
+        while gen < end {
+            train_generation(mut b, id, s, gen)?
+            gen += 1
+        }
+        b.engine.stop_timer()
+        b.engine.run()?
+        ns += b.gpu_ns()
+    }
+    (std.perf.now_ns() - begin, ns)
+}
+
+@derive(std.Json)
+pub struct Comparison {
+    pub zero: Evaluation
+    pub trained: Evaluation
+    pub device_ns: u64
+}
+
+priv fn summarize(seed: u32, n: u32, first: u64, metrics: [f32], totals: [f32])
+    -> Evaluation fails { anysim.vk.Error } {
+    let length: f64 = 0.0
+    let sum: f64 = 0.0
+    let terminated: u64 = 0
+    let timed_out: u64 = 0
+    let final_successes: u64 = 0
+    for i in first..(first+n.to_u64()) {
+        let j = 4*i
+        anysim.vk.ensure(totals[j+3] == 0.0 && std.f32.is_finite(totals[j]), "numerical faults during policy evaluation")?
+        length += metrics[j].to_f64()
+        sum += totals[j].to_f64()
+        terminated += totals[j+1].to_u64()
+        timed_out += totals[j+2].to_u64()
+        if metrics[j+1] > 0.0 { final_successes += 1 }
+    }
+    Evaluation { seed, worlds: n, mean_return: sum/n.to_f64(), mean_length: length/n.to_f64(), terminated, timed_out, final_successes }
+}
+
+/// Run the saved policy and zero action together. Each half uses the same
+/// initial conditions. Worlds stop on the first termination or timeout.
+pub fn compare(scene: Scene, cfg: Config, policy: Policy, steps: u32)
+    -> Comparison needs { anysim.vk.Api, std.Unsafe, std.sys.Fs } fails { anysim.vk.Error } {
+    let n = cfg.worlds
+    anysim.vk.ensure(n > 0 && n <= 2097152, "need 1..2097152 worlds per evaluation arm")?
+    let setup = Config {
+        worlds: 2*n, policies: 2, hidden: policy.hidden, autoreset: false, trace_steps: 0, sensor: Sensor {}, controller_channels: 0, ..cfg.clone()
+    }
+    let b = Batch.open(scene, setup)?
+    defer b.close()
+    let p = b.shape
+    anysim.vk.ensure(policy.environment == p.environment && task_id(policy.task) == p.kernel && policy.inputs == p.observations &&
+        policy.outputs == p.actions && policy.weights.len() == p.parameters(), "incompatible evaluation policy")?
+    let weights = Vec.filled<f32>(p.parameters(), 0.0)
+    for v in policy.weights { weights.push(v) }
+    b.write(.Weights, weights)?
+    b.reset_paired(cfg.seed)?
+    b.rollout(Rollout { control: .Policy, steps })?
+    let device_ns = b.gpu_ns()
+    let metrics = b.read(.Detail)?
+    let totals = b.read(.Totals)?
+    Comparison {
+        zero: summarize(cfg.seed, n, 0, metrics, totals)?,
+        trained: summarize(cfg.seed, n, n.to_u64(), metrics, totals)?, device_ns
+    }
+}
+
+/// Compare against the initial zero policy on identical, held-out episodes.
+/// Only the training population sees the consecutive training seeds.
+pub fn learn(scene: Scene, cfg: Config, s: Search)
+    -> Learning needs { anysim.vk.Api, std.Unsafe, std.sys.Fs } fails { anysim.vk.Error } {
+    let code = anysim.vk.Kernel.load(std.path.join(cfg.kernel_dir, "search.spv"))?
+    let b = Batch.open(scene, cfg)?
+    defer b.close()
+    let plan = b.plan()
+    let (wall_ns, device_ns) = b.train(s, code)?
+    let results = b.read(.Scores)?
+    let at = plan.policies.to_u64()
+    anysim.vk.ensure(results[at+3] == 0.0, "numerical faults during policy training")?
+    let policy = Policy {
+        task: scene.objective.task, environment: plan.environment.clone(), inputs: plan.observations,
+        outputs: plan.actions, hidden: plan.hidden, weights: b.read(.Policy)?
+    }
+    let seed = s.seed ^ 2147483648
+    let holdout = Config { worlds: std.num.min(cfg.worlds, 4096), policies: 1, seed, ..cfg.clone() }
+    let eval = compare(scene, holdout, policy, s.steps)?
+    let active_steps: u64 = 0
+    for i in 0..4 { active_steps += results[at+4+i].to_u64() << (16*i) }
+    Learning {
+        search: s, plan, adapter: b.adapter(), wall_ns, device_ns,
+        active_steps, last_elite_mean: results[at],
+        zero: eval.zero, trained: eval.trained, policy
+    }
+}

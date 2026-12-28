@@ -1,0 +1,9 @@
+Package {
+    name: "anysim"
+    version: "0.1.0"
+    entry: "anysim.main"
+    ffi: Ffi {
+        symbols: ["vk*", "anysim_words"]
+        linux: Link { libs: ["vulkan"] }
+    }
+}

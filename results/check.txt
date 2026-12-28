@@ -1,0 +1,4 @@
+blood check
+ok: check
+blood lint
+ok: 0 lint findings

@@ -1,0 +1,174 @@
+namespace anysim
+
+test "257 carts, isolation and selective resets" {
+    provide { anysim.vk.Api, std.Unsafe, std.sys.Host } {
+        let b = Batch.open(cartpole(), Config { worlds: 257, seed: 128, trace_steps: 3 })?
+        defer b.close()
+        let start = b.read(.State)?
+        let a = Vec.filled<f32>(257, 0.0)
+        b.step(a)?
+        let neutral = b.read(.State)?
+        b.reset(128)?
+        a[129] = 1.0
+        b.step(a)?
+        let perturbed = b.read(.State)?
+        b.reset_mask(a, .Some(128))?
+        let restored = b.read(.State)?
+        for i in 0..257 {
+            if i == 129 {
+                assert perturbed[4 * i + 2] - neutral[4 * i + 2] > 0.17
+                assert restored[4 * i] == start[4 * i]
+            } else {
+                for j in 0..4 {
+                    let k = 4 * i + j
+                    assert neutral[k] == perturbed[k] && neutral[k] == restored[k]
+                }
+            }
+        }
+        let obs = Vec.filled<f32>(4 * 257, 0.0)
+        b.read_into(.Observation, mut obs)?
+        assert obs[257 + 129] == restored[4 * 129 + 2]
+        b.write(.State, start)?
+        assert b.read(.State)? == start
+        b.rollout(Rollout { steps: 3, record: true, control: .Random })?
+        let t = b.read(.Trace)?
+        assert t[b.plan().trace_at(0, 0, 15)] == start[4 * 15]
+    }
+}
+
+test "dense trace stores the terminal observation before autoreset" {
+    provide { anysim.vk.Api, std.Unsafe, std.sys.Host } {
+        let names: Vec<str> = ["cartpole", "pendulum", "reacher", "push", "walker"]
+        for name in names {
+            let s = scene_named(name)?
+            s.objective.horizon = 5
+            let b = Batch.open(s, Config { worlds: 19, trace_steps: 13, fusion: 4 })?
+            defer b.close()
+            let n: u64 = 19
+            let p = b.plan()
+            let a = p.actions.to_u64()
+            let o = p.observations.to_u64()
+            b.rollout(Rollout { steps: 13, control: .Random, record: true, seed: 777 })?
+            let tape = b.read(.Trace)?
+            let end = b.read(.State)?
+            let totals = b.read(.Totals)?
+            b.reset(42)?
+            let u = Vec.filled<f32>(n*a, 0.0)
+            let sums = Vec.filled<f32>(4*n, 0.0)
+            for time in 0..13 {
+                let before = b.read(.Observation)?
+                for j in 0..(n*o) {
+                    assert before[j] == tape[n*p.transition()*time+j]
+                }
+                for j in 0..u.len() { u[j] = tape[n*(p.transition()*time+o)+j] }
+                b.step(u)?
+                let after = b.read(.Observation)?
+                let last = b.read(.Final)?
+                let r = b.read(.Result)?
+                let detail = b.read(.Detail)?
+                for w in 0..n {
+                    let off = 4*w
+                    let done = r[off+1] > 0.0 || r[off+2] > 0.0
+                    for j in 0..o {
+                        let actual = if done { last[j*n+w] } else { after[j*n+w] }
+                        assert actual == tape[p.trace_at(time, o+a+j, w)]
+                    }
+                    for j in 0..4 {
+                        assert r[off+j] == tape[p.trace_at(time, 2*o+a+j, w)]
+                        assert detail[off+j] == tape[p.trace_at(time, 2*o+a+4+j, w)]
+                        sums[off+j] += if j == 3 { detail[off+j] } else { r[off+j] }
+                    }
+                }
+            }
+            assert b.read(.State)? == end
+            assert totals == sums
+        }
+    }
+}
+
+test "manual reset pauses finished worlds, timeouts stay separate" {
+    provide { anysim.vk.Api, std.Unsafe, std.sys.Host } {
+        let s = cartpole()
+        s.objective.horizon = 5
+        let b = Batch.open(s, Config { worlds: 3, autoreset: false, fusion: 3 })?
+        defer b.close()
+        let x = b.read(.State)?
+        x[1] = 0.25
+        b.write(.State, x)?
+        b.rollout(Rollout { steps: 12 })?
+        let r = b.read(.Result)?
+        let summary = b.read(.Totals)?
+        assert r[1] == 1.0 && r[2] == 0.0 && r[3] == 1.0
+        assert r[5] == 0.0 && r[6] == 1.0 && r[7] == 5.0
+        assert summary[0] == 1.0 && summary[4] == 5.0
+        let stopped = b.read(.State)?
+        b.rollout(Rollout { steps: 15 })?
+        assert stopped == b.read(.State)?
+        b.reset_mask([1.0,0.0,0.0], .None)?
+        b.rollout(Rollout {})?
+        let sum = b.read(.Totals)?
+        assert sum[0] == 1.0 && sum[4] == 0.0 && sum[8] == 0.0
+    }
+}
+
+test "asynchronous batches and common random numbers" {
+    provide { anysim.vk.Api, std.Unsafe, std.sys.Host } {
+        let a = Batch.open(cartpole(), Config { worlds: 130, policies: 2, fusion: 8 })?
+        defer a.close()
+        let b = Batch.open(cartpole(), Config { worlds: 65, fusion: 1 })?
+        defer b.close()
+        a.reset_paired(42)?
+        let r = Rollout { steps: 67, control: .Random, seed: 9 }
+        a.start(r)?
+        b.start(r)?
+        assert (try b.start(r)).is_err()
+        a.wait()?
+        b.wait()?
+        let large = a.read(.State)?
+        let small = b.read(.State)?
+        for i in 0..small.len() {
+            assert large[i] == small[i] && large[i + small.len()] == small[i]
+        }
+        assert (try b.rollout(Rollout { steps: 0 })).is_err()
+        assert (try b.rollout(Rollout { record: true })).is_err()
+        assert (try b.write(.Observation, [1.0])).is_err()
+        assert (try b.step([1.0])).is_err()
+    }
+}
+
+test "host control frames replay exactly including partial groups and resets" {
+    provide { anysim.vk.Api, std.Unsafe, std.sys.Host } {
+        let names: Vec<str> = ["cartpole", "drop", "walker"]
+        for name in names {
+            let s = scene_named(name)?
+            s.objective.horizon = 4
+            let b = Batch.open(s, Config { worlds: 35, trace_steps: 9 })?
+            defer b.close()
+            let p = b.plan()
+            let frame = Frame.new(p)
+            let u = Vec.filled<f32>(35*p.actions.to_u64(), 0.0)
+            let o = p.observations.to_u64()
+            let a = p.actions.to_u64()
+            b.rollout(Rollout { steps: 9, control: .Random, record: true })?
+            let tape = b.read(.Trace)?
+            let state = b.read(.State)?
+            b.reset(42)?
+            for time in 0..9 {
+                for j in 0..u.len() { u[j] = tape[p.trace_at(time, o, 0) + j] }
+                b.step_into(u, mut frame)?
+                for w in 0..35 {
+                    assert frame.reward(w) == tape[p.trace_at(time, 2*o+a, w)]
+                    assert frame.terminated(w) == (tape[p.trace_at(time, 2*o+a+1, w)] != 0.0)
+                    assert frame.truncated(w) == (tape[p.trace_at(time, 2*o+a+2, w)] != 0.0)
+                    for j in 0..o {
+                        assert frame.next_value(w, j) == tape[p.trace_at(time, o+a+j, w)]
+                        if time < 8 { assert frame.observation[35*j+w] == tape[p.trace_at(time+1, j, w)] }
+                    }
+                }
+            }
+            assert b.read(.State)? == state
+            assert b.read(.Detail)? == frame.detail
+            assert b.read(.Observation)? == frame.observation
+        }
+    }
+}

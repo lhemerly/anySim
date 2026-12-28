@@ -1,0 +1,24 @@
+<mujoco model="arm">
+  <compiler angle="radian" inertiafromgeom="false" balanceinertia="false" />
+  <option timestep="0.004166666666666667" gravity="0 0 -9.81" integrator="Euler" solver="Newton" iterations="8" tolerance="1e-8" cone="pyramidal" impratio="1" ls_iterations="20" ls_tolerance="0.01" jacobian="dense">
+    <flag warmstart="disable" />
+  </option>
+  <default>
+    <geom condim="3" friction="0.8 0 0" solref="0.01 1" solimp="0.9 0.95 0.001" margin="0" />
+  </default>
+  <worldbody>
+    <body name="b1" pos="0 0 -0.2">
+      <inertial pos="0 0 0" mass="0.42" diaginertia="0.00765991739130435 0.00765991739130435 0.00041415652173913" />
+      <joint name="j1" type="hinge" axis="0 1 0" pos="0 0 0.2" damping="0" armature="0" frictionloss="0" limited="false" />
+      <geom name="g1" type="capsule" size="0.045 0.2" contype="1" conaffinity="0" />
+      <body name="b2" pos="0 0 -0.4">
+        <inertial pos="0 0 0" mass="0.42" diaginertia="0.00765991739130435 0.00765991739130435 0.00041415652173913" />
+        <joint name="j2" type="hinge" axis="0 1 0" pos="0 0 0.2" damping="0" armature="0" frictionloss="0" limited="false" />
+        <geom name="g2" type="capsule" size="0.045 0.2" contype="1" conaffinity="0" />
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="u0" joint="j2" gear="1" ctrllimited="true" ctrlrange="-1 1" />
+  </actuator>
+</mujoco>

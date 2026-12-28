@@ -1,0 +1,152 @@
+namespace anysim
+
+// Independent FP64 loss over the saved action draws. Central differences
+// exercise the policy and critic derivatives without reusing GPU gradients.
+priv fn cart_value(tape: [f32], base: u64, n: u64, theta: [f64]) -> f64 {
+    let y = theta[13]
+    for j in 0..4 {
+        let x = tape[base+j*n].to_f64()
+        let f = x/(1.0+std.f64.abs(x))
+        y += theta[5+j]*f+theta[9+j]*f*f
+    }
+    y
+}
+
+priv fn cart_surrogate(tape: [f32], latent: [f32], n: u64, theta: [f64], standardized: [f64],
+    returns: [f64], s: PPO) -> f64 {
+    let score: f64 = 0.0
+    for i in 0..returns.len() {
+        let base = i/n*17*n+i%n
+        let mean = theta[4]
+        for j in 0..4 { mean+=tape[base+j*n].to_f64()*theta[j] }
+        let y = latent[i].to_f64()
+        let r = std.f64.exp((y*y-(y-mean)*(y-mean))/(2.0*s.sigma.to_f64()*s.sigma.to_f64()))
+        let lim = s.clip.to_f64()
+        let v = standardized[i]
+        let loss = returns[i]-cart_value(tape,base,n,theta)
+        score += std.num.min(r*v,std.num.clamp(r,1.0-lim,1.0+lim)*v)-0.5*loss*loss
+    }
+    score/returns.len().to_f64()
+}
+
+test "PPO clipped updates agree with FP64 finite differences through terminations and timeouts" {
+    provide { std.sys.Host, anysim.vk.Api, std.Unsafe } {
+        let scene = cartpole()
+        scene.objective.horizon = 4
+        let s = PPO { steps: 11, epochs: 2, updates: 1, rate: 0.17, sigma: 0.41,
+            gamma: 0.97, gae_lambda: 0.72, clip: 0.06, value_rate: 0.06 }
+        let cfg = ppo_setup(scene,Config { worlds: 131, work_limit: 2816 },s)?
+        let b = Batch.open(scene,cfg)?
+        defer b.close()
+        let n = cfg.worlds.to_u64()
+        let count = n*s.steps.to_u64()
+        let state = b.read(.State)?
+        state[0] = 2.5
+        b.write(.State,state)?
+        let start = 6*count+4*((n+127)/128)
+        let memory = b.read(.ControllerMemory)?
+        let theta = Vec.filled<f64>(14,0.0)
+        theta[10] = 1.8
+        theta[12] = -0.5
+        theta[13] = 0.75
+        for j in 0..9 { memory[start+j]=theta[5+j].to_f32() }
+        b.write(.ControllerMemory,memory)?
+        b.set_controller(anysim.vk.Kernel.load("build/ppo.spv")?)?
+        record_ppo(mut b,s,cfg.seed)?
+        assert b.engine.submissions()>4
+        b.engine.submit()?
+        b.wait()?
+        let tape = b.read(.Trace)?
+        let scratch = b.read(.ControllerMemory)?
+        let final_w = b.read(.Weights)?
+        let stats = b.read(.Scores)?
+        assert tape[10*n]==1.0 && tape[11*n]==0.0
+        assert tape[3*17*n+11*n+1]==1.0
+        let gae = Vec.filled<f64>(count,0.0)
+        let returns = Vec.filled<f64>(count,0.0)
+        let sum: f64 = 0.0
+        for w in 0..n {
+            let follow: f64 = 0.0
+            for off in 0..s.steps.to_u64() {
+                let t = s.steps.to_u64()-1-off
+                let j = t*17*n+w
+                let i = t*n+w
+                let terminal = tape[j+10*n]>0.0
+                let cut = tape[j+11*n]>0.0
+                let now = cart_value(tape,j,n,theta)
+                let next = if terminal { 0.0 } else { cart_value(tape,j+5*n,n,theta) }
+                if terminal || cut { follow = 0.0 }
+                let target = tape[j+9*n].to_f64()+s.gamma.to_f64()*(next+s.gae_lambda.to_f64()*follow)
+                follow = target-now
+                returns[i] = target
+                gae[i] = follow
+                sum += follow
+                assert near(scratch[2*count+i],follow.to_f32(),0.00001)
+                assert near(scratch[3*count+i],target.to_f32(),0.00001)
+                assert near(tape[j+4*n],std.f32.tanh(scratch[i]),0.00001)
+            }
+        }
+        let mean = sum/count.to_f64()
+        let variance: f64 = 0.0
+        for g in gae { variance+=(g-mean)*(g-mean) }
+        let sd = std.f64.sqrt(variance/count.to_f64())
+        assert near(stats[6],mean.to_f32(),0.00001)
+        assert near(stats[7],(1.0/sd).to_f32(),0.00001)
+        let normalized = [(x-mean)/sd for x in gae]
+        let mom = Vec.filled<f64>(14,0.0)
+        let second = Vec.filled<f64>(14,0.0)
+        let beta: f64 = 1.0
+        let beta2: f64 = 1.0
+        for _epoch in 0..2 {
+            let h: f64 = 0.000001
+            beta*=0.9
+            beta2*=0.999
+            for j in 0..14 {
+                if j>=4 && j<9 { continue }
+                let old = theta[j]
+                theta[j]=old+h
+                let high = cart_surrogate(tape,scratch,n,theta,normalized,returns,s)
+                theta[j]=old-h
+                let low = cart_surrogate(tape,scratch,n,theta,normalized,returns,s)
+                theta[j]=old
+                let g = (high-low)/(2.0*h)
+                mom[j]=0.9*mom[j]+0.1*g
+                second[j]=0.999*second[j]+0.001*g*g
+            }
+            for j in 0..14 {
+                let rate = if j<5 { s.rate } else { s.value_rate }
+                theta[j]+=rate.to_f64()*mom[j]/(1.0-beta)/(std.f64.sqrt(second[j]/(1.0-beta2))+1e-8)
+            }
+        }
+        let peak: f64 = 0.0
+        for j in 0..14 {
+            let actual = if j<5 { final_w[j] } else { scratch[start+j-5] }
+            peak=std.num.max(peak,std.f64.abs(actual.to_f64()-theta[j]))
+        }
+        std.sys.Stdio.eprintln("maximum absolute PPO parameter error after two epochs = $peak")
+        assert peak<0.00005
+        let clipped: u64 = 0
+        for i in 0..count { if scratch[4*count+i]==0.0 { clipped+=1 } }
+        assert clipped>0 && clipped<count
+    }
+}
+
+test "GPU actor critic improves survival and reuses its stochastic trajectory commands" {
+    provide { std.sys.Host, anysim.vk.Api, std.Unsafe } {
+        let cart = fit_ppo(cartpole(),Config { worlds: 1024 },PPO {})?
+        assert cart.trained.mean_length>350.0 && cart.zero.mean_length<60.0
+        assert cart.active_steps==2097152 && cart.policy.weights[4]==0.0
+        let hinge = fit_ppo(balance(),Config { worlds: 512 },PPO { updates: 128 })?
+        assert hinge.trained.mean_length>250.0 && hinge.zero.mean_length<90.0
+        let s = PPO { updates: 3, steps: 9 }
+        let cfg = Config { worlds: 127 }
+        let first = fit_ppo(reacher(),cfg,s)?
+        let other = fit_ppo(reacher(),Config { work_limit: 3200, ..cfg.clone() },s)?
+        assert same_bits(first.policy.weights,other.policy.weights)
+        assert first.policy.weights.len()==22 && first.policy.weights[0]!=first.policy.weights[11]
+        assert (try ppo_setup(reacher(),cfg,PPO { gamma: 1.1 })).is_err()
+        assert (try ppo_setup(reacher(),Config { compact: true },s)).is_err()
+        assert (try ppo_setup(reacher(),Config { worlds: 4194304 },s)).is_err()
+        assert (try ppo_setup(drop(),cfg,s)).is_err()
+    }
+}

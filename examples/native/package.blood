@@ -1,0 +1,7 @@
+Package {
+    name: "controller"
+    version: "0.1.0"
+    entry: "controller.main"
+    ffi: Ffi {}
+    deps: [Dep { name: "anysim", source: .Path { path: "../.." }, allow_ffi: true }]
+}

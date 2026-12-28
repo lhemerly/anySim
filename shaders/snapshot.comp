@@ -1,0 +1,53 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "random.glsl"
+
+// Gather a complete parent world from an immutable device checkpoint.
+// Use integer loads for every field so episode stream bits (including
+// bit patterns that represent NaNs) are preserved across all operations.
+layout(local_size_x=128) in;
+layout(std430,binding=1) buffer Dynamics { uint state[]; };
+layout(std430,binding=2) buffer Channels { uint io[]; };
+layout(std430,binding=3) buffer Snapshot { uint saved[]; };
+layout(push_constant) uniform Options {
+    uint worlds, mode, dynamics, count;
+    uint observations, faults, memoryOffset, base;
+    uint mapOffset, parents, seed, stream;
+    uint first;
+} run;
+
+uint liveOffset(uint i) {
+    // Scalar snapshot tail is observation, final, sticky faults, controller state.
+    i-=run.dynamics;
+    if (i<run.observations) return i;
+    i-=run.observations;
+    if (i<run.worlds) return run.faults+i;
+    return run.memoryOffset+i-run.worlds;
+}
+
+void main() {
+    uint group=gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;
+    uint i=run.first+group*128u+gl_LocalInvocationIndex;
+    if (i>=run.count) return;
+    bool body=i<run.dynamics;
+    if (run.mode==0u) {
+        saved[run.base+i]=body ? state[i] : io[liveOffset(i)];
+        return;
+    }
+    uint j=i;
+    if (run.mode>=2u) {
+        uint stride=body ? 4u : 1u;
+        uint dest=(i/stride)%run.worlds;
+        uint src=run.mode==2u ? uint(uintBitsToFloat(io[run.mapOffset+dest])) : dest%run.parents;
+        // All destinations in one world receive the same replacement
+        // stream when rekeying. The episode index and elapsed time remain.
+        if (i==run.stream+4u*dest && run.stream<run.dynamics) {
+            state[i]=scramble(run.seed^scramble(dest));
+            return;
+        }
+        j=i-dest*stride+src*stride;
+    }
+    uint value=saved[run.base+j];
+    if (body) state[i]=value;
+    else io[liveOffset(i)]=value;
+}

@@ -1,0 +1,299 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "worlds.glsl"
+#include "spatial.glsl"
+#include "narrow.glsl"
+#include "sweep.glsl"
+#include "impulses.glsl"
+#include "warm.glsl"
+
+// If no replica needs a color, skip its solver work and barriers for
+// every iteration. The same ordered bit set is used by the entire group.
+const uint WORDS=(PHASES+31u)/32u;
+const bool SPARSE=PHASES>2u;
+shared uint awake[WORDS+1u];
+shared float latent[HIDDEN*REPLICAS+1u];
+
+void initialBody(uint body,uint id,uint key,vec4 scales) {
+    uint k=linkStart(body);
+    centre[id]=model[k];
+    attitude[id]=model[k+1u];
+    velocity[id]=model[k+2u];
+    omega[id]=model[k+3u];
+    centre[id].w/=scales.y;
+    velocity[id].w*=scales.z;
+    if (centre[id].w>0.0) {
+        centre[id].xyz+=model[4].z*noise3(key,10u);
+        velocity[id].xyz+=model[4].y*noise3(key,40u+body*3u);
+    }
+}
+
+void restoreBody(uint w,uint body,uint id,vec4 scales) {
+    uint k=linkStart(body);
+    uint i=4u*body;
+    centre[id]=vec4(data[slot(w,i)].xyz,model[k].w/scales.y);
+    vec4 q=data[slot(w,i+1u)];
+    attitude[id]=run.operation==REFRESH ? normalize(q) : q;
+    velocity[id]=vec4(data[slot(w,i+2u)].xyz,model[k+2u].w*scales.z);
+    omega[id]=vec4(data[slot(w,i+3u)].xyz,model[k+3u].w);
+    if (centre[id].w==0.0) {
+        velocity[id].xyz=vec3(0);
+        omega[id].xyz=vec3(0);
+    }
+}
+void flushBody(uint w,uint body,uint id) {
+    uint i=4u*body;
+    data[slot(w,i)]=vec4(centre[id].xyz,0);
+    data[slot(w,i+1u)]=attitude[id];
+    data[slot(w,i+2u)]=vec4(velocity[id].xyz,0);
+    data[slot(w,i+3u)]=vec4(omega[id].xyz,0);
+}
+
+#include "environment.glsl"
+float observe(uint channel,uint column,vec3 goal) {
+    return feature(World(column,goal),channel);
+}
+float decide(uint w,uint a,uint column,vec3 goal,Episode e,uint tick) {
+#ifdef ANYSIM_ENV
+    if (run.operation==14u) return clamp(controller(World(column,goal),e.elapsed,a),-1.0,1.0);
+#endif
+    if (run.operation!=POLICY) return externalAction(w,a,tick,e);
+    uint off=row(w,a);
+    float v=io[off+FAN_IN];
+    for (uint j=0u;j<FAN_IN;++j) {
+        float x=HIDDEN==0u ? observe(j,column,goal) : latent[j*REPLICAS+column];
+        v+=io[off+j]*x;
+    }
+    return tanh(v);
+}
+vec4 evaluate(uint column,vec3 goal,inout Episode e,out vec4 details) {
+    World world=World(column,goal);
+    float cost=0.0;
+    for (uint a=0u;a<INPUTS;++a) {
+        float u=actionAt(world,a);
+        cost+=u*u;
+    }
+    Outcome score=objective(world,e.elapsed+1u,cost);
+    bool failure=invalid[column]!=0u || isnan(score.reward) || isinf(score.reward);
+    vec4 outcome=finish(e,failure ? -100.0 : score.reward,score.terminal||failure);
+    details=vec4(float(e.elapsed),float(score.success && !failure),float(contacts[column]),float(failure));
+    return outcome;
+}
+
+void main() {
+    // A rectangular 2-D dispatch may overshoot by whole groups.
+    uint limit=run.option1==0u ? run.n : run.option1;
+    uint firstWorld=run.option0+groupNumber()*REPLICAS;
+    if (firstWorld>=limit) return;
+    uint local=gl_LocalInvocationIndex;
+    uint column=local%REPLICAS;
+    uint worker=local/REPLICAS;
+    uint index=firstWorld+column;
+    uint w=min(index,run.n-1u);
+    // A last partial group must participate in every barrier. Padded lanes
+    // never write global buffers and never share scratch with a real world.
+    bool valid=index<limit && (run.operation>=REFRESH || subset(w));
+    bool lead=worker==0u;
+    bool body=worker<LINKS;
+    bool edge=worker<PAIRS;
+    bool control=worker<INPUTS;
+    uint id=body ? local : column;
+    uint k=linkStart(body ? worker : 0u);
+    bool dynamicBody=body && model[k].w>0.0;
+    vec4 endpoints=edge ? model[edgeStart(worker)] : vec4(0);
+    uvec4 pairIds=uvec4(endpoints);
+    bool pair=valid && edge && pairIds.z==0u;
+    uint prior=(WARM && pair) ? cacheIndex(worker) : 0u;
+    if (WARM && pair && run.operation<=REFRESH) clearContacts(w,prior);
+    uint a=pairIds.x*REPLICAS+column, b=pairIds.y*REPLICAS+column;
+    Episode e=readEpisode(w);
+    vec4 domain=data[slot(w,DOMAIN)];
+    vec3 goal=data[slot(w,GOAL)].xyz;
+    vec4 r=data[slot(w,REWARD)], details=data[slot(w,METRICS)];
+    bool running=valid && run.operation>=CONSTANT && (autoplay() || !ended(r));
+    vec4 total=run.first==0u ? vec4(0) : data[slot(w,SUMS)];
+    vec3 force=vec3(0), torque=vec3(0);
+    vec4 sensor=vec4(0);
+    if (body) mobility[id]=mat3(0);
+    if (run.operation<REFRESH) {
+        restart(w,e);
+        uint key=episodeSeed(e);
+        goal=model[2].xyz+model[4].w*noise3(key,14u);
+        domain=domainScale(key);
+        if (body) initialBody(worker,id,key,domain);
+    } else if (body) {
+        restoreBody(w,worker,id,domain);
+        if (!COMPACT) {
+            force=data[slot(w,LOADS+2u*worker)].xyz;
+            torque=data[slot(w,LOADS+2u*worker+1u)].xyz;
+            sensor=data[slot(w,SENSORS+worker)];
+        }
+    }
+    if (run.operation<=REFRESH) { r=vec4(0); details=vec4(0); sensor=vec4(0); }
+    memoryBarrierBuffer();
+    barrier();
+    float h=model[0].w/float(run.substeps);
+    if (run.operation>=CONSTANT) {
+        for (uint tick=run.first;tick<run.first+run.duration;++tick) {
+            uint base=baseIndex(w,tick);
+            if (recording() && valid && !running && body) {
+                for (uint j=worker;j<WIDTH;j+=LINKS) history[base+j*run.n]=0.0;
+            }
+            if (lead) { invalid[column]=0u; contacts[column]=0u; }
+            if (body) reaction[id]=vec4(0);
+            if (HIDDEN!=0u && run.operation==POLICY) {
+                if (running && worker<HIDDEN) {
+                    uint off=network(w)+worker*(OUTPUTS+1u);
+                    float v=io[off+OUTPUTS];
+                    for (uint j=0u;j<OUTPUTS;++j) v+=io[off+j]*observe(j,column,goal);
+                    latent[local]=tanh(v);
+                }
+                barrier();
+            }
+            if (running) {
+                if (control) {
+                    float u=decide(w,worker,column,goal,e,tick);
+                    driveValue[local]=u;
+                    if (recording()) history[base+(OUTPUTS+worker)*run.n]=u;
+                }
+                if (recording() && body)
+                    for (uint j=worker;j<OUTPUTS;j+=LINKS)
+                        history[base+j*run.n]=observe(j,column,goal);
+            }
+            barrier();
+            for (uint sub=0u;sub<run.substeps;++sub) {
+                if (running && dynamicBody) {
+                    if (SPLIT_DRIFT!=0u) drift(id,model[k+5u].xyz/domain.y,0.5*h);
+                    kick(id,column,worker,domain,force,torque,h);
+                }
+                barrier();
+
+                float timeLeft=h;
+                for (uint event=0u;event<=CCD_EVENTS;++event) {
+                    bool advance=running && timeLeft>0.0;
+                    float dt=timeLeft;
+                    bool contact=advance && edge && pairIds.z==0u;
+                    // On articulated scenes predict the segment duration for
+                    // motor bounds. A fresh sweep after impulses is essential
+                    // when an impact redirects a body toward another obstacle.
+                    if ((VARIANTS>>16u)!=0u && event<CCD_EVENTS)
+                        dt=firstImpact(column,lead,contact,a,b,pairIds.xy,timeLeft,h);
+                    if (SPARSE) {
+                        if (local<WORDS) awake[local]=0u;
+                        barrier();
+                    }
+                    Patch manifold;
+                    manifold.count=0u;
+                    Cache acc;
+                    acc.motor=0; acc.limit=0;
+                    if (contact) {
+                        collide(manifold,a,b,pairIds.x,pairIds.y);
+                        if (manifold.count>0u) {
+                            if (sub+1u==run.substeps) atomicAdd(contacts[column],manifold.count);
+                        }
+                    }
+                    bool solve=advance && edge && (pairIds.z!=0u || manifold.count!=0u);
+                    JointRow joint;
+                    PairMass mass;
+                    if (solve) {
+                        if (SPARSE) atomicOr(awake[pairIds.w/32u],1u<<(pairIds.w%32u));
+                        mass=PairMass(centre[a].w,centre[b].w,mobility[a],mobility[b]);
+                        if ((VARIANTS&65535u)!=0u && pairIds.z==0u)
+                            preparePatch(manifold,mass,a,b,dt,acc);
+                        if ((VARIANTS>>16u)!=0u && pairIds.z!=0u)
+                            prepareJoint(joint,mass,a,b,worker,pairIds.z,dt,domain.w,column);
+                    }
+                    barrier();
+                    uint firstMask=SPARSE ? awake[0] : (1u<<min(PHASES,2u))-1u;
+                    for (uint iteration=0u;iteration<run.iterations+uint(WARM);++iteration) {
+                        for (uint word=0u;word<WORDS;++word) {
+                            uint bits=word==0u ? firstMask : awake[word];
+                            while (bits!=0u) {
+                                uint phase=word*32u+uint(findLSB(bits));
+                                bits&=bits-1u;
+                                if (solve && pairIds.w==phase && WARM && iteration==0u && pairIds.z==0u) {
+                                    Motion v=loadMotion(a,b);
+                                    warmPatch(v,mass,manifold,a,b,pairIds.xy,prior,w,dt,acc);
+                                    storeMotion(v,mass,a,b);
+                                }
+                                if (solve && pairIds.w==phase && (!WARM || iteration!=0u)) {
+                                    Motion v=loadMotion(a,b);
+                                    if ((VARIANTS&65535u)!=0u && pairIds.z==0u)
+                                        solvePatch(v,mass,manifold,a,b,acc);
+                                    if ((VARIANTS>>16u)!=0u && pairIds.z!=0u)
+                                        solveJoint(v,mass,joint,pairIds.z,acc);
+                                    storeMotion(v,mass,a,b);
+                                }
+                                barrier();
+                            }
+                        }
+                    }
+                    if (event<CCD_EVENTS)
+                        dt=firstImpact(column,lead,contact,a,b,pairIds.xy,dt,h);
+                    if (WARM && contact) cachePatch(manifold,prior,w,dt,acc);
+                    if (advance && dynamicBody) {
+                        drift(id,model[k+5u].xyz/domain.y,SPLIT_DRIFT!=0u ? 0.5*dt : dt);
+                        if (CCD_EVENTS>0u && timeLeft>dt)
+                            mobility[id]=worldTensor(attitude[id],model[k+5u].xyz/domain.y);
+                        if (failed(centre[id]) || failed(velocity[id]) || failed(omega[id]) || failed(attitude[id])) {
+                            atomicOr(invalid[column],1u);
+                            initialBody(worker,id,episodeSeed(e),domain);
+                        }
+                    }
+                    barrier();
+                    timeLeft-=dt;
+                }
+            }
+            if (running && lead) {
+                r=evaluate(column,goal,e,details);
+                feedback[column]=r;
+                total+=vec4(r.xyz,details.w);
+                if (recording()) saveOutcomes(base,r,details);
+            }
+            barrier();
+            bool done=running && ended(feedback[column]);
+            if (running && body) {
+                sensor=vec4(reaction[id].xyz/model[0].w,0);
+                if (recording() || (done && !COMPACT)) {
+                    for (uint j=worker;j<OUTPUTS;j+=LINKS) {
+                        float value=observe(j,column,goal);
+                        if (recording()) history[base+(OUTPUTS+INPUTS+j)*run.n]=value;
+                        if (done && !COMPACT) io[slot(w,OUTPUTS+j)]=value;
+                    }
+                }
+            }
+            if (running && !lead) ++e.elapsed;
+            barrier();
+            if (done && autoplay()) {
+                if (WARM && pair) clearContacts(w,prior);
+                restart(w,e);
+                uint key=episodeSeed(e);
+                goal=model[2].xyz+model[4].w*noise3(key,14u);
+                domain=domainScale(key);
+                force=vec3(0); torque=vec3(0);
+                if (body) initialBody(worker,id,key,domain);
+            }
+            if (done && !autoplay()) running=false;
+            barrier();
+        }
+    }
+    if (!valid) return;
+    if (lead) {
+        data[slot(w,GOAL)]=vec4(goal,0);
+        data[slot(w,DOMAIN)]=domain;
+        data[slot(w,REWARD)]=r;
+        data[slot(w,METRICS)]=details;
+        data[slot(w,SUMS)]=total;
+        noteFailure(w,total);
+        storeEpisode(w,e);
+    }
+    if (body) {
+        flushBody(w,worker,id);
+        if (COMPACT) return;
+        data[slot(w,LOADS+2u*worker)]=vec4(force,0);
+        data[slot(w,LOADS+2u*worker+1u)]=vec4(torque,0);
+        data[slot(w,SENSORS+worker)]=sensor;
+        for (uint j=worker;j<OUTPUTS;j+=LINKS)
+            io[slot(w,j)]=observe(j,column,goal);
+    }
+}

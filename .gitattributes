@@ -1,0 +1,4 @@
+* text=auto eol=lf
+benchmarks/**/dashboard.html linguist-generated=true
+benchmarks/**/results/** linguist-generated=true
+results/** linguist-generated=true

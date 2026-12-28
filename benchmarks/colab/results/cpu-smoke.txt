@@ -1,0 +1,7 @@
+cart: 4.50459e-06 mm RMS, 1.90606e-05 mm peak
+arm: 2.19732e-05 mm RMS, 6.08156e-05 mm peak
+stabilize: 3.52055e-05 mm RMS, 8.62578e-05 mm peak
+drop: 6.7405e-05 mm RMS, 0.00023161 mm peak
+stack: 0.000105767 mm RMS, 0.000246606 mm peak
+walker: 0.000311801 mm RMS, 0.00157377 mm peak
+gait: 1.38818 mm RMS, 15.5262 mm peak

@@ -1,0 +1,58 @@
+namespace anysim
+
+test "only a selected action advances state, episode and contacts in predictive control" {
+    provide { std.sys.Host, anysim.vk.Api, std.Unsafe } {
+        let s = push()
+        s.solver.warm_start = 0.85
+        let n: u64 = 7
+        let candidates: u64 = 13
+        let m = n*candidates
+        let p = Batch.open(s,Config { worlds: m.to_u32(), snapshots: true, autoreset: false })?
+        defer p.close()
+        let baseline = Batch.open(s,Config { worlds: n.to_u32(), autoreset: false })?
+        defer baseline.close()
+        let kernel = anysim.vk.Kernel.load("build/shooting.spv")?
+        let decision = Shooting { candidates: candidates.to_u32(), lookahead: 32, steps: 1 }
+        let actions = Vec.filled<f32>(n*2,0.0)
+        let fields = [Field.State,Field.Episode,Field.Result,Field.Detail,Field.ContactCache,Field.Contacts]
+        for i in 0..16 {
+            decision.seed = 39+i.to_u32()
+            let _ = p.shoot(decision,kernel)?
+            let moves = p.read(.Action)?
+            for w in 0..n {
+                actions[w] = moves[w]
+                actions[n+w] = moves[m+w]
+                for j in 1..candidates {
+                    assert moves[w+n*j] == actions[w] && moves[m+w+n*j] == actions[n+w]
+                }
+            }
+            baseline.step(actions)?
+            for key in fields {
+                let reference = baseline.read(key)?
+                let actual = p.read(key)?
+                for v in 0..(reference.len()/(n*4)) {
+                    for j in 0..(n*4) {
+                        assert reference[4*n*v+j].to_bits() == actual[4*m*v+j].to_bits()
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "random shooting tracks a target with partial groups and unchanged real returns" {
+    provide { std.sys.Host, anysim.vk.Api, std.Unsafe } {
+        let cfg = Config { worlds: 43, seed: 27 }
+        assert (try predict(reacher(),cfg,Shooting { candidates: 1 })).is_err()
+        assert (try predict(push(),cfg,Shooting { lookahead: 0 })).is_err()
+        let result = predict(reacher(),cfg,Shooting { candidates: 63, steps: 250 })?
+        assert result.zero.mean_return < -100.0
+        assert result.controlled.mean_return > -40.0
+        assert result.controlled.final_successes > 39
+        assert result.controlled.timed_out == 43 && result.controlled.mean_length == 250.0
+        let cart = predict(cartpole(),cfg,Shooting { candidates: 64, steps: 500 })?
+        assert cart.controlled.mean_return == 500.0 && cart.controlled.timed_out == 43
+        let crate = predict(push(),Config { worlds: 12, seed: 414 },Shooting { lookahead: 32, steps: 240 })?
+        assert crate.controlled.final_successes>=10 && crate.zero.final_successes==0
+    }
+}

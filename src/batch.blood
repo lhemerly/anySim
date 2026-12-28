@@ -1,0 +1,337 @@
+namespace anysim
+
+@derive(Copy, Eq)
+pub enum Control { Hold, Sequence, Random, Policy, Shader, Inline }
+
+@derive(Copy, Eq)
+pub struct Rollout {
+    pub steps: u32 = 1
+    pub control: Control = .Hold
+    pub seed: u32 = 0
+    pub record: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum Recording { None, Roll { request: Rollout }, Step { download: bool } }
+
+pub linear struct Batch {
+    priv engine: anysim.vk.Engine
+    priv shape: Plan
+    priv simulation: u64
+    priv camera: Option<u64> = .None
+    priv snapshot_kernel: Option<u64> = .None
+    priv checkpointed: bool = false
+    priv controller: Option<u64> = .None
+    priv planner: Option<u64> = .None
+    priv search: Option<u64> = .None
+    priv trace_length: u32 = 0
+    priv cached: Recording = .None
+}
+
+priv fn constants(p: Plan, op: u32, count: u32, start: u32, seed: u32, extra: u32) -> [u32; 16] {
+    let flags = if p.autoreset { extra | 1 } else { extra }
+    [p.worlds, op, count, start, seed, flags, p.horizon, p.substeps,
+     p.iterations, p.policies, field(p, .Action).first.to_u32(), field(p, .Mask).first.to_u32(),
+     field(p, .Weights).first.to_u32(), field(p, .Scores).first.to_u32(), 0, 0]
+}
+
+priv fn specialization(p: Plan) -> Vec<u32> {
+    [p.group_size, p.worlds_per_group, p.kernel, p.bodies, p.edges, p.colors, p.features,
+     p.observations, p.actions, p.ccd_events, p.cache_stride, if p.integrator == Integrator.Midpoint { 1 } else { 0 },
+     p.hidden, if p.compact { 1 } else { 0 }]
+}
+
+priv fn check_launch(p: Plan, adapter: anysim.vk.Adapter) fails { anysim.vk.Error } {
+    anysim.vk.ensure(p.group_size <= adapter.max_group, "scene exceeds workgroup limit on selected device")?
+    if p.bodies > 0 {
+        // Budget vec4-aligned mat3 columns and padding between arrays.
+        let replicas = p.worlds_per_group
+        let masks = 4 * ((p.colors + 31)/32 + 1)
+        let scratch = (p.bodies * replicas + 1) * 128 + ((p.actions + p.hidden) * replicas + 2) * 4 + 28 * replicas + masks + 48
+        anysim.vk.ensure(scratch <= adapter.shared_bytes, "workgroup exceeds shared memory, reduce --group")?
+    }
+}
+
+priv fn fit_device(mut p: Plan, cfg: Config, device: anysim.vk.Adapter) {
+    if cfg.group_size != 0 { return }
+    while p.group_size/2 >= std.num.max(32,workers(p)) && (try check_launch(p,device)).is_err() {
+        let half = p.group_size/2
+        pack(mut p,half)
+    }
+}
+
+priv fn dispatch_slices(mut e: anysim.vk.Engine, p: Plan, pipeline: u64, constants_: [u32;16],
+    group_work: u64, budget: u64) needs { anysim.vk.Api } fails { anysim.vk.Error } {
+    let slice = std.num.clamp(budget/group_work,1,p.groups.to_u64()).to_u32()
+    let first: u32 = 0
+    let push = constants_
+    while first < p.groups {
+        let groups = std.num.min(slice,p.groups-first)
+        e.charge(group_work*groups.to_u64(),budget)?
+        push[14] = first*p.worlds_per_group
+        push[15] = std.num.min(p.worlds,(first+groups)*p.worlds_per_group)
+        e.dispatch(pipeline,groups,push)?
+        first += groups
+    }
+}
+
+// Initialization writes an entire state and observation for every world,
+// including inactive contacts. Keep each piece near 16 MiB even on a
+// discrete driver that temporarily places the arena in host memory.
+priv fn reset_dispatch(mut e: anysim.vk.Engine,p: Plan,pipeline: u64,push: [u32;16])
+    needs { anysim.vk.Api } fails { anysim.vk.Error } {
+    let words = e.span(1).words/p.worlds.to_u64()+p.observations.to_u64()+1
+    dispatch_slices(mut e,p,pipeline,push,words*p.worlds_per_group.to_u64(),4194304)?
+}
+
+priv fn init_storage(mut e: anysim.vk.Engine, model: Compiled, pipeline: u64, seed: u32)
+    needs { anysim.vk.Api, std.Unsafe } fails { anysim.vk.Error } {
+    let p = model.plan
+    e.reserve(model.model.len())?
+    e.put(0, model.model)?
+    e.begin()?
+    e.clear()?
+    e.copy_in(0, e.span(0))?
+    reset_dispatch(mut e,p,pipeline,constants(p,0,1,0,seed,0))?
+    e.run()?
+}
+
+priv fn initialize(mut e: anysim.vk.Engine, model: Compiled, code: anysim.vk.Kernel, seed: u32) -> u64
+    needs { anysim.vk.Api, std.Unsafe } fails { anysim.vk.Error } {
+    check_launch(model.plan,e.adapter())?
+    let pipeline = e.compile(code,specialization(model.plan))?
+    init_storage(mut e,model,pipeline,seed)?
+    pipeline
+}
+
+priv fn simulation_code(p: Plan, dir: str) -> anysim.vk.Kernel needs { std.sys.Fs } fails { anysim.vk.Error } {
+    let name = if !p.environment.is_empty() { p.environment.clone() }
+        else if p.kernel >= 4 { "mechanism.spv" } else { "rigid.spv" }
+    anysim.vk.Kernel.load(std.path.join(dir,name))?
+}
+
+pub fn Batch.open(s: Scene, cfg: Config) -> Batch needs { anysim.vk.Api, std.Unsafe, std.sys.Fs } fails { anysim.vk.Error } {
+    let model = compile(s, cfg)?
+    let code = simulation_code(model.plan,cfg.kernel_dir)?
+    let e = anysim.vk.Engine.open(cfg.device, lengths(model.plan, model.model.len()))?
+    fit_device(mut model.plan,cfg,e.adapter())
+    let p = model.plan
+    let id = initialize(mut e, model, code, cfg.seed) catch {
+        err => {
+            e.close()
+            fail err
+        }
+    }
+    let camera = install_camera(mut e, p, cfg.kernel_dir) catch {
+        err => {
+            e.close()
+            fail err
+        }
+    }
+    let snapshot_kernel = install_snapshot(mut e, p, cfg.kernel_dir) catch {
+        err => {
+            e.close()
+            fail err
+        }
+    }
+    Batch { engine: e, shape: model.plan.clone(), simulation: id, camera, snapshot_kernel }
+}
+
+pub fn Batch.close(move b: Batch) needs { anysim.vk.Api } {
+    let Batch { engine, .. } = move b
+    engine.close()
+}
+pub fn Batch.plan(b: Batch) -> Plan { b.shape.clone() }
+pub fn Batch.adapter(b: Batch) -> anysim.vk.Adapter { b.engine.adapter() }
+pub fn Batch.device_bytes(b: Batch) -> u64 { b.engine.bytes() }
+pub fn Batch.staging_bytes(b: Batch) -> u64 { b.engine.staging_bytes() }
+pub fn Batch.gpu_ns(b: Batch) -> u64 { b.engine.gpu_ns() }
+
+pub fn Batch.read(mut b: Batch, which: Field) -> Vec<f32> needs { anysim.vk.Api, std.Unsafe } fails { anysim.vk.Error } {
+    let where_ = tensor(b.engine, b.shape, which)
+    b.cached = .None
+    b.engine.read(where_)?
+}
+
+pub fn Batch.read_into(mut b: Batch, which: Field, mut out: [f32]) needs { anysim.vk.Api, std.Unsafe } fails { anysim.vk.Error } {
+    let where_ = tensor(b.engine, b.shape, which)
+    b.cached = .None
+    b.engine.read_into(where_, mut out)?
+}
+
+priv fn one(mut b: Batch, op: u32, seed: u32, flags: u32) needs { anysim.vk.Api } fails { anysim.vk.Error } {
+    b.cached = .None
+    b.engine.begin()?
+    reset_dispatch(mut b.engine,b.shape,b.simulation,constants(b.shape,op,1,0,seed,flags))?
+    b.engine.run()?
+}
+
+pub fn Batch.reset(mut b: Batch, seed: u32) needs { anysim.vk.Api } fails { anysim.vk.Error } {
+    one(mut b, 0, seed, 0)?
+}
+
+/// Common random numbers across policy replicas, useful for evaluation.
+pub fn Batch.reset_paired(mut b: Batch, seed: u32) needs { anysim.vk.Api } fails { anysim.vk.Error } {
+    one(mut b, 0, seed, 4)?
+}
+
+pub fn Batch.reset_mask(mut b: Batch, mask: [f32], seed: Option<u32>) needs { anysim.vk.Api, std.Unsafe } fails { anysim.vk.Error } {
+    let dest = tensor(b.engine, b.shape, .Mask)
+    for v in mask { anysim.vk.ensure(v == 0.0 || v == 1.0, "reset mask must contain zeros and ones")? }
+    b.cached = .None
+    b.engine.upload(dest, mask)?
+    let op: u32 = if seed.is_some() { 1 } else { 2 }
+    one(mut b, op, seed ?? 0, 0)?
+}
+
+pub fn Batch.write(mut b: Batch, which: Field, values: [f32]) needs { anysim.vk.Api, std.Unsafe } fails { anysim.vk.Error } {
+    anysim.vk.ensure(which is .Action | .Weights | .Policy | .State | .Wrenches | .ControllerMemory, "field is read only")?
+    let dest = tensor(b.engine, b.shape, which)
+    anysim.vk.ensure(dest.words == values.len(), "wrong tensor length")?
+    for v in values {
+        if !std.f32.is_finite(v) { fail anysim.vk.Error { message: "non-finite input" } }
+    }
+    if which == Field.State && b.shape.bodies > 0 {
+        let n = b.shape.worlds.to_u64()
+        for i in 0..b.shape.bodies.to_u64() {
+            for w in 0..n {
+                let j = 4 * ((4 * i + 1) * n + w)
+                let q = Rotation { x: values[j], y: values[j + 1], z: values[j + 2], w: values[j + 3] }
+                anysim.vk.ensure(within(q.norm(), 0.000001, 100000.0), "invalid state quaternion")?
+            }
+        }
+    }
+    b.cached = .None
+    b.engine.upload(dest, values)?
+    if which == Field.State { one(mut b, 3, 0, 0)? }
+}
+
+priv fn check_request(p: Plan, r: Rollout) fails { anysim.vk.Error } {
+    anysim.vk.ensure(r.steps >= 1 && r.steps <= 65536, "rollout must be 1..65536 steps")?
+    anysim.vk.ensure(r.control != Control.Inline || !p.environment.is_empty(), "inline control requires a custom environment")?
+    if r.control == Control.Sequence {
+        anysim.vk.ensure(r.steps <= p.sequence_steps, "increase sequence_steps to upload this action sequence")?
+    }
+    if r.record {
+        anysim.vk.ensure(r.steps <= p.trace_steps, "increase trace_steps to store this rollout")?
+    }
+}
+
+/// Attach a trusted compute shader using the contract in shaders/controller.glsl.
+/// Each step runs the controller on the previous observation, then physics.
+pub fn Batch.set_controller(mut b: Batch, code: anysim.vk.Kernel) needs { anysim.vk.Api } fails { anysim.vk.Error } {
+    anysim.vk.ensure(!b.shape.compact,"external controllers require persistent observations, disable compact mode")?
+    let keys = specialization(b.shape)
+    keys[0] = 128
+    keys[1] = 128
+    b.controller = .Some(b.engine.replace(b.controller,code,keys)?)
+    b.cached = .None
+}
+
+// Estimate cost in reduced-coordinate substeps or rigid worker-iterations.
+// Include padding when a large workgroup accommodates few replicas.
+priv fn world_work(p: Plan,r: Rollout) -> u64 {
+    let units = p.substeps.to_u64()
+    if p.kernel < 4 {
+        units *= (p.group_size/p.worlds_per_group).to_u64() * (p.iterations.to_u64() + (if p.cache_stride>0 { 1 } else { 0 }))
+            * (1+4*p.ccd_events.to_u64())
+    }
+    if r.control == Control.Policy { units += p.parameters()/32 }
+    if r.record { units += p.transition()/16 }
+    units
+}
+
+priv fn dispatch_rollout(mut b: Batch, r: Rollout) needs { anysim.vk.Api } fails { anysim.vk.Error } {
+    dispatch_interval(mut b,r,0)?
+}
+
+priv fn dispatch_interval(mut b: Batch, r: Rollout, offset: u32) needs { anysim.vk.Api } fails { anysim.vk.Error } {
+    let op: u32 = match r.control { .Hold | .Shader => 4, .Sequence => 5, .Random => 6, .Policy => 7, .Inline => 14 }
+    let flags: u32 = if r.record { 2 } else { 0 }
+    let p = b.shape
+    let budget = p.work_limit.to_u64()
+    let group_work = world_work(p,r)*p.worlds_per_group.to_u64()
+    let capacity = std.num.clamp(budget/(group_work*p.groups.to_u64()),1,p.fusion.to_u64()).to_u32()
+    let start: u32 = 0
+    while start < r.steps {
+        if start != 0 { b.engine.depends() }
+        let count = if r.control == Control.Shader { 1 } else { std.num.min(capacity,r.steps-start) }
+        if r.control == Control.Shader {
+            let options = constants(b.shape, 12, r.steps, start, r.seed, flags)
+            options[14] = field(b.shape, .ControllerMemory).first.to_u32()
+            options[15] = b.shape.controller_channels
+            b.engine.dispatch(b.controller ?? std.u64.MAX, 1+(b.shape.worlds-1)/128, options)?
+            b.engine.depends()
+        }
+        let push = constants(p, op, count, offset+start, r.seed, flags)
+        dispatch_slices(mut b.engine,p,b.simulation,push,group_work*count.to_u64(),budget)?
+        start += count
+    }
+}
+
+/// Execute without waiting. A matching wait() is required before touching
+/// the same batch again. Other batches can be submitted in the meantime.
+pub fn Batch.start(mut b: Batch, r: Rollout) needs { anysim.vk.Api } fails { anysim.vk.Error } {
+    check_request(b.shape, r)?
+    anysim.vk.ensure(r.control != Control.Shader || b.controller.is_some(), "install a controller shader before using Control.Shader")?
+    if b.cached != Recording.Roll(r) {
+        b.cached = .None
+        b.engine.begin()?
+        b.engine.start_timer()
+        dispatch_rollout(mut b, r)?
+        b.engine.stop_timer()
+        b.engine.end()?
+        b.cached = .Roll(r)
+    }
+    b.engine.submit()?
+    if r.record { b.trace_length = r.steps }
+}
+
+pub fn Batch.wait(mut b: Batch) needs { anysim.vk.Api } fails { anysim.vk.Error } { b.engine.wait()? }
+
+pub fn Batch.rollout(mut b: Batch, r: Rollout) needs { anysim.vk.Api } fails { anysim.vk.Error } {
+    b.start(r)?
+    b.wait()?
+}
+
+/// Control step with caller-supplied actions and one completion fence.
+/// Download only the tensors the caller needs, via read or read_into.
+pub fn Batch.step(mut b: Batch, actions: [f32]) needs { anysim.vk.Api, std.Unsafe } fails { anysim.vk.Error } {
+    interact(mut b, actions, false)?
+}
+
+priv fn interact(mut b: Batch, actions: [f32], download: bool) needs { anysim.vk.Api, std.Unsafe } fails { anysim.vk.Error } {
+    let p = b.shape
+    let n = p.actions.to_u64() * p.worlds.to_u64()
+    anysim.vk.ensure(actions.len() == n, "step requires one action vector per world")?
+    if n == 0 && !download {
+        b.rollout(Rollout {})?
+        return
+    }
+    for f in actions {
+        if !std.f32.is_finite(f) { fail anysim.vk.Error { message: "non-finite control" } }
+    }
+    // Model and shape never change. For a host stepping loop we can
+    // record both copies and the dispatch once, then replay per step.
+    if b.cached != Recording.Step(download) {
+        b.cached = .None
+        let obs = p.elements(.Observation)
+        let r = field(p, .Result)
+        let words = if download { n + 2*obs + 2*r.size } else { n }
+        b.engine.reserve(words)?
+        b.engine.begin()?
+        if n > 0 { b.engine.copy_in(0, tensor(b.engine, p, .Action).sub(0, n))? }
+        b.engine.start_timer()
+        dispatch_rollout(mut b, Rollout {})?
+        b.engine.stop_timer()
+        if download {
+            b.engine.copy_out(b.engine.span(2).sub(0, 2*obs), n)?
+            b.engine.copy_out(b.engine.span(1).sub(r.first, 2*r.size), n + 2*obs)?
+        }
+        b.engine.end()?
+        b.cached = .Step(download)
+    }
+    if n > 0 { b.engine.put(0, actions)? }
+    b.engine.submit()?
+    b.engine.wait()?
+}

@@ -1,0 +1,41 @@
+{
+  "bodies": [
+    { "shape": { "type": "plane" }, "mass": 0 },
+    {
+      "shape": { "type": "box", "half": { "x": 0.05, "y": 0.09, "z": 0.8 } },
+      "position": { "x": -0.21, "z": 0.8 },
+      "mass": 0
+    },
+    {
+      "shape": { "type": "box", "half": { "x": 0.16, "y": 0.15, "z": 0.10 } },
+      "position": { "z": 0.16 },
+      "mass": 1.2,
+      "drag": 0.2
+    }
+  ],
+  "joints": [
+    {
+      "a": 1,
+      "b": 2,
+      "kind": "slider",
+      "anchor_a": { "x": 0.21, "z": -0.64 },
+      "axis": { "z": 1 },
+      "motor": "position",
+      "channel": 0,
+      "lower": 0,
+      "upper": 1.2,
+      "effort": 34,
+      "speed": 1.5,
+      "gain": 12
+    }
+  ],
+  "objective": {
+    "task": "reach",
+    "body": 2,
+    "target": { "z": 1.18 },
+    "radius": 0.045,
+    "horizon": 150
+  },
+  "noise": { "dynamics": 0.08, "target": 0.02 },
+  "solver": { "dt": 0.016666667, "substeps": 4, "iterations": 8 }
+}

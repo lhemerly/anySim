@@ -1,0 +1,241 @@
+namespace anysim
+
+/// Continuous horizontal force in [-10, 10] N. State = x, theta, v, omega.
+pub fn cartpole() -> Scene {
+    Scene {
+        gravity: V3 { z: -9.8 }
+        objective: Objective { task: .CartPole, horizon: 500 }
+        solver: Solver { dt: 0.02, substeps: 1 }
+    }
+}
+
+pub fn pendulum() -> Scene {
+    Scene {
+        gravity: V3 { z: -10.0 }
+        objective: Objective { task: .Pendulum, horizon: 200 }
+        solver: Solver { dt: 0.05, substeps: 2 }
+    }
+}
+
+pub fn reacher() -> Scene {
+    Scene {
+        objective: Objective { task: .Reacher, horizon: 250, radius: 0.05 }
+        solver: Solver { dt: 0.02, substeps: 2 }
+    }
+}
+
+/// Dropped, rotating capsule, box and ball. Useful as a free physics scene.
+pub fn drop() -> Scene {
+    Scene {
+        bodies: [
+            floor(),
+            Body {
+                shape: .Capsule { radius: 0.12, half_length: 0.35 }, position: xyz(-0.6, 0.1, 1.45),
+                rotation: Rotation.axis(V3 { y: 1.0 }, 0.74), spin: V3 { y: -0.7 },
+                velocity: xyz(0.6, -0.05, 0.0), restitution: 0.35
+            },
+            Body {
+                shape: .Box(xyz(0.23, 0.17, 0.2)), position: xyz(0.32, 0.0, 0.22), mass: 1.5,
+                rotation: Rotation.axis(V3 { z: 1.0 }, 0.26)
+            },
+            Body {
+                shape: .Sphere(0.2), position: xyz(1.1, 0.0, 1.6),
+                velocity: V3 { x: -1.0 }, restitution: 0.78
+            }
+        ]
+        noise: Randomization { velocity: 0.15 }
+    }
+}
+
+pub fn tower() -> Scene {
+    let s = Scene { bodies: [floor()], solver: Solver { iterations: 16 } }
+    for i in 0..5 {
+        let z = 0.205 + 0.41*i.to_f32()
+        s.bodies.push(box(xyz(0.22, 0.22, 0.20), V3 { z }))
+    }
+    s
+}
+
+/// A force-controlled rolling body pushes a separate crate to a target.
+pub fn push() -> Scene {
+    Scene {
+        objective: Objective {
+            task: .Reach, body: 2, target: xyz(0.95, 0.0, 0.14), radius: 0.19, horizon: 240
+        }
+        noise: Randomization { target: 0.08, velocity: 0.02, dynamics: 0.08 }
+        bodies: [
+            floor(),
+            Body {
+                shape: .Sphere(0.16), position: xyz(-0.47, 0.0, 0.16),
+                mass: 1.2, friction: 0.4, drag: 1.8
+            },
+            Body {
+                shape: .Box(xyz(0.14, 0.14, 0.14)), position: V3 { z: 0.14 },
+                mass: 0.55, friction: 0.5
+            }
+        ]
+        drives: [
+            Drive { body: 1, channel: 0, force: V3 { x: 11.0 } },
+            Drive { body: 1, channel: 1, force: V3 { y: 11.0 } }
+        ]
+    }
+}
+
+/// Four local thrust forces at the corners of a rigid chassis. At nominal
+/// dynamics the collective thrust equals weight at the zero action.
+pub fn hover() -> Scene {
+    let s = Scene {
+        objective: Objective { task: .Reach, body: 1, target: V3 { z: 1.5 }, radius: 0.0, min_height: 0.1, horizon: 500 }
+        noise: Randomization { velocity: 0.1, target: 0.4 }
+        solver: Solver { substeps: 2, iterations: 5 }
+        bodies: [
+            floor(),
+            Body { shape: .Box(xyz(0.18, 0.18, 0.04)), position: V3 { z: 1.0 }, drag: 0.08, angular_drag: 0.1 }
+        ]
+    }
+    for j in 0..4 {
+        let x: f32 = if j % 2 == 0 { -0.16 } else { 0.16 }
+        let y: f32 = if j < 2 { -0.16 } else { 0.16 }
+        let yaw: f32 = if x == y { -0.025 } else { 0.025 }
+        s.drives.push(Drive {
+            body: 1, channel: j.to_u32(), point: V3 { x, y }, local: true, bias: 1.0,
+            force: V3 { z: 2.4525 }, torque: V3 { z: yaw }
+        })
+    }
+    s
+}
+
+pub fn balance() -> Scene {
+    Scene {
+        objective: Objective { task: .Balance, body: 1, horizon: 400 }
+        noise: Randomization { velocity: 0.25 }
+        bodies: [
+            Body { mass: 0.0, shape: .Sphere(0.075), position: V3 { z: 0.2 } },
+            Body { shape: .Capsule { radius: 0.06, half_length: 0.4 }, position: V3 { z: 0.6 } }
+        ]
+        joints: [
+            Joint {
+                a: 0, b: 1, kind: .Hinge, anchor_b: V3 { z: -0.4 },
+                motor: .Effort, channel: 0, effort: 3.0
+            }
+        ]
+    }
+}
+
+/// Underactuated double pendulum. Only the elbow is powered. The second
+/// link's centre must reach the target above the passive shoulder.
+pub fn swingup() -> Scene {
+    let pivot = V3 { z: 1.1 }
+    let top = V3 { z: 0.25 }
+    let bottom = top.scale(-1.0)
+    let y = V3 { y: 1.0 }
+    let q1 = Rotation.axis(y, 0.18)
+    let q2 = Rotation.axis(y, 0.12)
+    let a = pivot.plus(q1.apply(bottom))
+    let b = a.plus(q1.apply(bottom)).plus(q2.apply(bottom))
+    let link = Body {
+        shape: .Capsule { radius: 0.045, half_length: 0.20 }, mass: 0.42, angular_drag: 0.04, mask: 0
+    }
+    Scene {
+        bodies: [
+            Body { shape: .Sphere(0.075), position: pivot, mass: 0.0 },
+            Body { position: a, rotation: q1, ..link }, Body { position: b, rotation: q2, ..link }
+        ]
+        joints: [
+            Joint { a: 0, b: 1, kind: .Hinge, axis: y, anchor_b: top },
+            Joint {
+                a: 1, b: 2, kind: .Hinge, axis: y, anchor_a: bottom, anchor_b: top,
+                motor: .Effort, effort: 2.75
+            }
+        ]
+        objective: Objective { task: .Reach, body: 2, target: V3 { z: 1.85 }, radius: 0.12, horizon: 360 }
+        noise: Randomization { dynamics: 0.03, velocity: 0.025 }
+    }
+}
+
+/// Eight independently servomechanized hinges, nine moving bodies and a
+/// ground plane. Self-collision disabled by explicit category masks.
+pub fn walker() -> Scene {
+    let s = Scene {
+        objective: Objective { task: .Run, body: 1, horizon: 600, min_height: 0.22, effort_cost: 0.005 }
+        noise: Randomization { velocity: 0.01, dynamics: 0.05 }
+        bodies: [
+            floor(),
+            Body {
+                shape: .Box(xyz(0.31, 0.16, 0.07)), mass: 3.2, position: V3 { z: 0.59 },
+                group: 2, mask: 1, angular_drag: 0.1
+            }
+        ]
+    }
+    for leg in 0..4 {
+        let x: f32 = if leg < 2 { -0.24 } else { 0.24 }
+        let y: f32 = if leg % 2 == 0 { -0.2 } else { 0.2 }
+        let hip = s.bodies.len().to_u32()
+        for segment in 0..2 {
+            let h = 0.455 - 0.27*segment.to_f32()
+            s.bodies.push(Body {
+                shape: .Capsule { radius: 0.045, half_length: 0.12 },
+                mass: 0.42, position: xyz(x, y, h), group: 2, mask: 1, friction: 1.1, angular_drag: 0.08
+            })
+        }
+        s.joints.push(Joint {
+            a: 1, b: hip, kind: .Hinge, anchor_a: V3 { x, y }, anchor_b: V3 { z: 0.135 },
+            lower: -0.85, upper: 0.85, gain: 18.0, speed: 7.0, effort: 14.0,
+            motor: .Position, channel: 2*leg.to_u32()
+        })
+        s.joints.push(Joint {
+            a: hip, b: hip + 1, kind: .Hinge, anchor_a: V3 { z: -0.135 }, anchor_b: V3 { z: 0.135 },
+            lower: -1.2, upper: 0.35, gain: 18.0, speed: 7.0, effort: 10.0,
+            motor: .Position, channel: 1 + 2*leg.to_u32()
+        })
+    }
+    s
+}
+
+/// A table with 16 rolling bodies and four static rails. Most of the
+/// candidate pairs stay separated outside the short break collision.
+pub fn rack() -> Scene {
+    let s = Scene {
+        solver: Solver { substeps: 6, iterations: 6 }
+        noise: Randomization { velocity: 0.01 }
+        objective: Objective { horizon: 360 }
+        bodies: [Body { friction: 0.2, ..floor() }]
+    }
+    for sign in [-1.0f32, 1.0] {
+        s.bodies.push(Body {
+            shape: .Box(xyz(1.44, 0.035, 0.055)), position: xyz(0.0, sign*0.735, 0.055),
+            mass: 0.0, friction: 0.2
+        })
+        s.bodies.push(Body {
+            shape: .Box(xyz(0.035, 0.70, 0.055)), position: xyz(sign*1.435, 0.0, 0.055),
+            mass: 0.0, friction: 0.2
+        })
+    }
+    let ball = Body { restitution: 0.94, friction: 0.12, mass: 0.17, angular_drag: 0.11, ..sphere(0.046, V3 {}) }
+    s.bodies.push(Body { velocity: V3 { x: 3.5 }, position: xyz(-0.84, -0.009, 0.046), ..ball })
+    for row in 0..5 {
+        for j in 0..(row+1) {
+            let x = 0.34+0.082*row.to_f32()
+            let y = 0.094*(j.to_f32()-0.5*row.to_f32())
+            s.bodies.push(Body { position: xyz(x, y, 0.046), ..ball })
+        }
+    }
+    s
+}
+
+pub fn scene_named(name: str) -> Scene fails { anysim.vk.Error } {
+    match name {
+        "cartpole" => cartpole()
+        "pendulum" => pendulum()
+        "reacher" => reacher()
+        "drop" => drop()
+        "tower" => tower()
+        "push" => push()
+        "hover" => hover()
+        "balance" => balance()
+        "swingup" => swingup()
+        "walker" => walker()
+        "rack" => rack()
+        _ => fail anysim.vk.Error { message: "unknown scene $name" }
+    }
+}

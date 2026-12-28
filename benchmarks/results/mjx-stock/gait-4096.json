@@ -1,0 +1,90 @@
+{
+  "engine": "mjx-stock",
+  "included_in_rankings": false,
+  "scene": "gait",
+  "worlds": 4096,
+  "intervals": 128,
+  "probe_worlds": 101,
+  "substeps": 4,
+  "iteration_limit": 8,
+  "warmup": 3,
+  "stimulus_sha256": "a39d4fcdfe593d1f5fd6043ce2e7c9dcb6de5c3a73b7222c3b81e4dd4f3d7264",
+  "scene_sha256": "46f27989c77ffbc0c5607e85caa637e7b5ce1f38166bcaca17da0892e548688a",
+  "version": "4.2.0",
+  "jax": "0.11.2",
+  "device": "rocm:0",
+  "kind": "AMD Radeon RX 6600 XT",
+  "xla_flags": "--xla_gpu_enable_triton_gemm=false --xla_gpu_gemm_rewrite_size_threshold=1000000000",
+  "hsa_override": "10.3.0",
+  "precision": 32,
+  "wall_ns": [
+    20202439310,
+    20177993469,
+    20146566282,
+    20196969310,
+    20346157915,
+    20185994113,
+    20135527221,
+    20233998903,
+    20163649214
+  ],
+  "median_world_steps_s": 25972.860046677255,
+  "peak_to_peak_qpos": 0.0560854971408844,
+  "peak_to_peak_xyz_m": 0.01711171865463257,
+  "peak_to_peak_joint_rad": 0.0560854971408844,
+  "varying_worlds_at_least_1e_minus_4": 2203,
+  "max_qpos_gap_to_replay": [
+    0.05606752634048462,
+    0.056078314781188965,
+    0.05605286359786987,
+    0.05608472228050232,
+    0.05606412887573242,
+    0.056064069271087646,
+    0.05608314275741577,
+    0.05607205629348755,
+    0.05606651306152344
+  ],
+  "replay_guard_passes": false,
+  "timed_feedback": [
+    {
+      "mean_return": 139.86794816702604,
+      "terminals": 0
+    },
+    {
+      "mean_return": 139.867353387177,
+      "terminals": 0
+    },
+    {
+      "mean_return": 139.8675713352859,
+      "terminals": 0
+    },
+    {
+      "mean_return": 139.8692113906145,
+      "terminals": 0
+    },
+    {
+      "mean_return": 139.8682725392282,
+      "terminals": 0
+    },
+    {
+      "mean_return": 139.864844083786,
+      "terminals": 0
+    },
+    {
+      "mean_return": 139.86459317058325,
+      "terminals": 0
+    },
+    {
+      "mean_return": 139.86655116081238,
+      "terminals": 0
+    },
+    {
+      "mean_return": 139.86552529409528,
+      "terminals": 0
+    }
+  ],
+  "replay_feedback": {
+    "mean_return": 139.86713705956936,
+    "terminals": 0
+  }
+}

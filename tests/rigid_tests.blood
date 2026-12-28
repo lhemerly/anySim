@@ -1,0 +1,75 @@
+namespace anysim
+
+priv fn near(value: f32, ref: f32, tol: f32) -> bool {
+    std.f32.abs(value - ref) <= tol
+}
+
+test "free fall across a partial workgroup" {
+    provide { anysim.vk.Api, std.Unsafe, std.sys.Host } {
+        let s = Scene { bodies: [sphere(0.1, V3 { z: 10.0 })], gravity: V3 { z: -10.0 } }
+        let b = Batch.open(s, Config { worlds: 257 })?
+        defer b.close()
+        assert b.plan().integrator == Integrator.Midpoint
+        b.rollout(Rollout { steps: 60 })?
+        let x = b.read(.State)?
+        for i in 0..257 {
+            assert near(x[4*i+2], 5.0, 0.0001)
+            assert near(x[257*8+4*i+2], -10.0, 0.0001)
+        }
+    }
+}
+
+test "elastic collision exchanges equal mass velocities" {
+    provide { anysim.vk.Api, std.Unsafe, std.sys.Host } {
+        let left = Body { shape: .Sphere(0.25), position: V3 { x: -0.5 }, velocity: V3 { x: 1.0 }, restitution: 1.0 }
+        let right = Body { shape: .Sphere(0.25), position: V3 { x: 0.5 }, velocity: V3 { x: -1.0 } }
+        let b = Batch.open(Scene { bodies: [left, right], gravity: V3 {} }, Config { worlds: 7 })?
+        defer b.close()
+        b.rollout(Rollout { steps: 30 })?
+        let state = b.read(.State)?
+        assert near(state[7*8], -1.0, 0.0001)
+        assert near(state[7*24], 1.0, 0.0001)
+        assert near(state[0], -0.5, 0.005)
+        assert near(state[7*16], 0.5, 0.005)
+    }
+}
+
+test "sphere weight balance and supported box" {
+    provide { anysim.vk.Api, std.Unsafe, std.sys.Host } {
+        let s = Scene {
+            bodies: [floor(), sphere(0.3, xyz(-2.0, 0.0, 1.5)), box(xyz(0.4,0.4,0.2), V3 { z: 0.5 })]
+        }
+        let b = Batch.open(s, Config { worlds: 35 })?
+        defer b.close()
+        b.rollout(Rollout { steps: 300 })?
+        let state = b.read(.State)?
+        let force = b.read(.Contacts)?
+        let m = b.read(.Detail)?
+        for w in 0..35 {
+            assert near(state[16*35+4*w+2], 0.3, 0.0006)
+            assert near(state[32*35+4*w+2], 0.2, 0.001)
+            assert near(force[4*35+4*w+2], 9.81, 0.001)
+            assert near(force[8*35+4*w+2], 9.81, 0.02)
+            assert m[4*w+2] == 5.0
+        }
+    }
+}
+
+test "box stack remains standing" {
+    provide { anysim.vk.Api, std.Unsafe, std.sys.Host } {
+        let s = Scene { bodies: [floor()], solver: Solver { substeps: 4, iterations: 14 } }
+        for i in 0..4 {
+            s.bodies.push(box(xyz(0.2,0.2,0.2), V3 { z: 0.202 + 0.404*i.to_f32() }))
+        }
+        let b = Batch.open(s, Config { worlds: 3 })?
+        defer b.close()
+        b.rollout(Rollout { steps: 300 })?
+        let x = b.read(.State)?
+        for i in 1..5 {
+            let off = i * 3 * 16
+            assert near(x[off+2], 0.4*i.to_f32() - 0.2, 0.008)
+            assert near(x[off], 0.0, 0.02)
+            assert near(x[off+1], 0.0, 0.02)
+        }
+    }
+}

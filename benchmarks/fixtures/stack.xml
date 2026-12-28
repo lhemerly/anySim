@@ -1,0 +1,37 @@
+<mujoco model="stack">
+  <compiler angle="radian" inertiafromgeom="false" balanceinertia="false" />
+  <option timestep="0.004166666666666667" gravity="0 0 -9.81" integrator="Euler" solver="Newton" iterations="8" tolerance="1e-8" cone="elliptic" impratio="1" ls_iterations="20" ls_tolerance="0.01" jacobian="dense">
+    <flag warmstart="disable" />
+  </option>
+  <default>
+    <geom condim="3" friction="0.8 0 0" solref="0.01 1" solimp="0.9 0.95 0.001" margin="0" />
+  </default>
+  <worldbody>
+    <geom name="floor" type="plane" size="0 0 0.1" contype="1" conaffinity="1" />
+    <body name="b1" pos="0 0 0.205">
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.0294666666666667 0.0294666666666667 0.0322666666666667" />
+      <freejoint name="root1" />
+      <geom name="g1" type="box" size="0.22 0.22 0.2" contype="1" conaffinity="1" />
+    </body>
+    <body name="b2" pos="0 0 0.615">
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.0294666666666667 0.0294666666666667 0.0322666666666667" />
+      <freejoint name="root2" />
+      <geom name="g2" type="box" size="0.22 0.22 0.2" contype="1" conaffinity="1" />
+    </body>
+    <body name="b3" pos="0 0 1.025">
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.0294666666666667 0.0294666666666667 0.0322666666666667" />
+      <freejoint name="root3" />
+      <geom name="g3" type="box" size="0.22 0.22 0.2" contype="1" conaffinity="1" />
+    </body>
+    <body name="b4" pos="0 0 1.435">
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.0294666666666667 0.0294666666666667 0.0322666666666667" />
+      <freejoint name="root4" />
+      <geom name="g4" type="box" size="0.22 0.22 0.2" contype="1" conaffinity="1" />
+    </body>
+    <body name="b5" pos="0 0 1.845">
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.0294666666666667 0.0294666666666667 0.0322666666666667" />
+      <freejoint name="root5" />
+      <geom name="g5" type="box" size="0.22 0.22 0.2" contype="1" conaffinity="1" />
+    </body>
+  </worldbody>
+</mujoco>

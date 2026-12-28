@@ -1,0 +1,166 @@
+namespace anysim
+
+priv fn at(x: Vec<f32>, i: u64) -> V3 { xyz(x[i],x[i+1],x[i+2]) }
+priv fn rot(x: Vec<f32>, i: u64) -> Rotation {
+    Rotation { x: x[i], y: x[i+1], z: x[i+2], w: x[i+3] }
+}
+
+test "Coulomb friction converts sliding into pure rolling" {
+    provide { anysim.vk.Api, std.Unsafe, std.sys.Host } {
+        let ball = Body { shape: .Sphere(0.25), velocity: V3 { x: 1.0 }, position: V3 { z: 0.25 } }
+        let b = Batch.open(Scene { bodies: [floor(), ball] }, Config {})?
+        defer b.close()
+        b.rollout(Rollout { steps: 120 })?
+        let x = b.read(.State)?
+        assert std.f32.abs(x[24] - 5.0/7.0) < 0.0002
+        assert std.f32.abs(x[29]*0.25 - x[24]) < 0.0001
+        assert std.f32.abs(x[18] - 0.25) < 0.0005
+    }
+}
+
+test "force at an offset produces the expected torque" {
+    provide { anysim.vk.Api, std.Unsafe, std.sys.Host } {
+        let s = Scene {
+            gravity: V3 {}, solver: Solver { dt: 0.01, substeps: 2 }
+            bodies: [sphere(0.5, V3 {})]
+            drives: [Drive { body: 0, channel: 0, force: V3 { y: 4.0 }, point: V3 { x: 0.5 } }]
+        }
+        let b = Batch.open(s, Config {})?
+        defer b.close()
+        b.step([1.0])?
+        let x = b.read(.State)?
+        assert std.f32.abs(x[9]-0.04) < 0.000001
+        assert std.f32.abs(x[14]-0.2) < 0.00001
+        b.write(.Wrenches, [1.0,0.0,0.0,0.0,0.0,0.0,-2.0,0.0])?
+        b.step([0.0])?
+        let next = b.read(.State)?
+        assert std.f32.abs(next[8] - 0.01) < 0.000001
+        assert std.f32.abs(next[14]) < 0.00001
+        b.reset(99)?
+        assert b.read(.Wrenches)?[0] == 0.0
+    }
+}
+
+test "angular momentum of an asymmetric free top" {
+    provide { anysim.vk.Api, std.Unsafe, std.sys.Host } {
+        let body = Body { shape: .Box(xyz(0.4,0.3,0.2)), mass: 3.0, spin: xyz(1.2,2.3,4.2) }
+        let s = Scene { gravity: V3 {}, bodies: [body] }
+        let b = Batch.open(s, Config {})?
+        defer b.close()
+        b.rollout(Rollout { steps: 300 })?
+        let x = b.read(.State)?
+        let q = rot(x,4)
+        let w = at(x,12)
+        let local = q.inverse().apply(w)
+        let angular = q.apply(xyz(0.13*local.x, 0.20*local.y, 0.25*local.z))
+        let expected = xyz(0.13*1.2,0.20*2.3,0.25*4.2)
+        assert std.f32.abs(q.norm()-1.0) < 0.00001
+        assert angular.plus(expected.scale(-1.0)).length() < 0.002
+        assert std.f32.abs(angular.dot(w)/expected.dot(s.bodies[0].spin)-1.0) < 0.002
+    }
+}
+
+test "ball joint preserves its anchor and a distance joint its length" {
+    provide { anysim.vk.Api, std.Unsafe, std.sys.Host } {
+        let kinds: Vec<JointType> = [.Ball, .Distance, .Fixed]
+        for k in kinds {
+            let bead = Body { shape: .Sphere(0.2), position: V3 { x: 0.5 } }
+            let anchor = if k == JointType.Distance { V3 {} } else { V3 { x: -0.5 } }
+            let j = Joint { a: 0, b: 1, kind: k, anchor_b: anchor, distance: 0.5 }
+            let s = Scene { bodies: [floor(),bead], joints: [j], solver: Solver { iterations: 16 } }
+            let b = Batch.open(s, Config {})?
+            defer b.close()
+            b.rollout(Rollout { steps: 90 })?
+            let x = b.read(.State)?
+            let position = at(x,16)
+            let q = rot(x,20)
+            assert std.f32.abs(position.length()-0.5) < 0.003
+            if k != JointType.Distance {
+                assert position.plus(q.apply(anchor)).length() < 0.003
+            }
+            if k == JointType.Fixed {
+                assert position.plus(s.bodies[1].position.scale(-1.0)).length() < 0.003
+                assert std.f32.abs(q.w) > 0.999
+            }
+        }
+    }
+}
+
+test "speed driven slider and hinge stop at both bounds" {
+    provide { anysim.vk.Api, std.Unsafe, std.sys.Host } {
+        let kinds: Vec<JointType> = [.Slider, .Hinge]
+        for kind in kinds {
+            let j = Joint {
+                a: 0, b: 1, kind, lower: -0.45, upper: 0.65, axis: V3 { x: 1.0 },
+                motor: .Speed, speed: 2.5, effort: 20.0
+            }
+            let s = Scene { bodies: [floor(), sphere(0.16, V3 {})], joints: [j] }
+            let b = Batch.open(s, Config {})?
+            defer b.close()
+            let signs: Vec<f32> = [1.0,-1.0]
+            for direction in signs {
+                b.write(.Action, [direction])?
+                b.rollout(Rollout { steps: 60 })?
+                let x = b.read(.State)?
+                let pos = if kind == JointType.Slider { x[16] } else { 2.0*std.f32.atan2(x[20], x[23]) }
+                let end = if direction > 0.0 { 0.65 } else { -0.45 }
+                assert std.f32.abs(pos-end) < 0.001
+                assert std.f32.abs(x[18]) < 0.0001
+            }
+        }
+    }
+}
+
+test "stationary driven walker under gravity" {
+    provide { anysim.vk.Api, std.Unsafe, std.sys.Host } {
+        let s = walker()
+        s.noise = Randomization {}
+        s.objective.horizon = 0
+        let b = Batch.open(s, Config { worlds: 5, autoreset: false })?
+        defer b.close()
+        b.rollout(Rollout { steps: 300 })?
+        let x = b.read(.State)?
+        let r = b.read(.Result)?
+        let f = b.read(.Contacts)?
+        let sum: f32 = 0.0
+        for i in 0..10 { sum += f[4*5*i+2] }
+        assert std.f32.abs(sum-9.81*(3.2+8.0*0.42)) < 0.5
+        // Hip-to-thigh centre plus knee spacing plus the capsule tip.
+        let height: f32 = 0.135 + 0.270 + (0.12 + 0.045)
+        assert std.f32.abs(x[16*5+2] - height) < 0.0012
+        assert r[1] == 0.0 && r[2] == 0.0
+    }
+}
+
+test "uniform pendulum follows its physical period for five cycles" {
+    provide { anysim.vk.Api, std.Unsafe, std.sys.Host } {
+        let amplitude: f32 = 0.08
+        let axis = V3 { y: 1.0 }
+        let q = Rotation.axis(axis, amplitude)
+        let offset = V3 { z: 0.5 }
+        let rod = Body {
+            shape: .Box(xyz(0.02, 0.025, 0.5)), rotation: q,
+            position: q.apply(offset.scale(-1.0)), mass: 1.7
+        }
+        // Parallel-axis theorem and finite-amplitude period correction.
+        let effective: f32 = (0.25 + (0.25 + 0.02*0.02)/3.0) / 0.5
+        let period = std.f32.TAU * std.f32.sqrt(effective/9.81) * (1.0 + amplitude*amplitude/16.0)
+        let s = Scene {
+            bodies: [floor(), rod],
+            joints: [Joint { a: 0, b: 1, axis, kind: .Hinge, anchor_b: offset }],
+            solver: Solver { dt: period/100.0, substeps: 4 }
+        }
+        let b = Batch.open(s, Config {})?
+        defer b.close()
+        for i in 1..21 {
+            b.rollout(Rollout { steps: 25 })?
+            let x = b.read(.State)?
+            let rot = rot(x, 20)
+            let angle = 2.0*std.f32.atan2(rot.y, rot.w)
+            let phase = std.f32.TAU*i.to_f32()/4.0
+            assert std.f32.abs(angle - amplitude*std.f32.cos(phase)) < 0.001
+            assert std.f32.abs(x[29] + amplitude*std.f32.TAU/period*std.f32.sin(phase)) < 0.006
+            assert at(x,16).plus(rot.apply(offset)).length() < 0.0001
+        }
+    }
+}

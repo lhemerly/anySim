@@ -1,0 +1,236 @@
+namespace anysim
+
+/// Cartesian vectors use metres, seconds and radians. Z is up.
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct V3 { pub x: f32 = 0.0, pub y: f32 = 0.0, pub z: f32 = 0.0 }
+
+pub fn xyz(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn V3.length(a: V3) -> f32 { std.f32.sqrt(a.dot(a)) }
+pub fn V3.scale(a: V3, k: f32) -> V3 { xyz(k * a.x, k * a.y, k * a.z) }
+pub fn V3.plus(a: V3, b: V3) -> V3 { xyz(a.x + b.x, a.y + b.y, a.z + b.z) }
+pub fn V3.cross(a: V3, b: V3) -> V3 {
+    xyz(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+
+/// Local-to-world orientation. The identity is Rotation {}.
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Rotation {
+    pub x: f32 = 0.0, pub y: f32 = 0.0, pub z: f32 = 0.0, pub w: f32 = 1.0
+}
+
+pub fn Rotation.axis(axis: V3, angle: f32) -> Rotation requires axis.dot(axis) > 0.0 {
+    let v = axis.scale(std.f32.sin(0.5 * angle) / axis.length())
+    Rotation { x: v.x, y: v.y, z: v.z, w: std.f32.cos(0.5 * angle) }
+}
+pub fn Rotation.vector(q: Rotation) -> V3 { xyz(q.x, q.y, q.z) }
+pub fn Rotation.norm(q: Rotation) -> f32 { std.f32.sqrt(q.vector().dot(q.vector()) + q.w * q.w) }
+pub fn Rotation.unit(q: Rotation) -> Rotation requires q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w > 0.0 {
+    let k = 1.0 / q.norm()
+    Rotation { x: k * q.x, y: k * q.y, z: k * q.z, w: k * q.w }
+}
+pub fn Rotation.inverse(q: Rotation) -> Rotation {
+    Rotation { x: -q.x, y: -q.y, z: -q.z, w: q.w }
+}
+pub fn Rotation.compose(a: Rotation, b: Rotation) -> Rotation {
+    let v = a.vector().scale(b.w).plus(b.vector().scale(a.w)).plus(a.vector().cross(b.vector()))
+    Rotation { x: v.x, y: v.y, z: v.z, w: a.w * b.w - a.vector().dot(b.vector()) }
+}
+pub fn Rotation.apply(q: Rotation, v: V3) -> V3 {
+    let a = q.vector().cross(v).scale(2.0)
+    v.plus(a.scale(q.w)).plus(q.vector().cross(a))
+}
+
+@derive(Copy, std.Json)
+@std.Json(tag: "type", rename_all: "snake_case", deny_unknown_fields)
+pub enum Shape {
+    Plane
+    Sphere { radius: f32 }
+    Capsule { radius: f32, half_length: f32 }
+    Box { half: V3 }
+}
+
+/// Mass zero creates a static collider. Plane normals and capsule axes use
+/// local +Z. All poses are relative to the centre of mass.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Body {
+    pub shape: Shape
+    pub position: V3 = V3 {}
+    pub rotation: Rotation = Rotation {}
+    pub velocity: V3 = V3 {}
+    pub spin: V3 = V3 {}
+    pub mass: f32 = 1.0
+    pub friction: f32 = 0.65
+    pub restitution: f32 = 0.0
+    pub drag: f32 = 0.0
+    pub angular_drag: f32 = 0.0
+    pub group: u32 = 1
+    pub mask: u32 = 4294967295
+}
+
+pub fn floor() -> Body { Body { shape: .Plane, mass: 0.0, friction: 0.9 } }
+pub fn sphere(radius: f32, position: V3) -> Body { Body { shape: .Sphere(radius), position } }
+pub fn box(half: V3, position: V3) -> Body { Body { shape: .Box(half), position } }
+
+@derive(Copy, std.Json, Eq)
+@std.Json(rename_all: "snake_case")
+pub enum JointType { Ball, Distance, Hinge, Fixed, Slider }
+
+@derive(Copy, std.Json, Eq)
+@std.Json(rename_all: "snake_case")
+pub enum Motor { Passive, Effort, Speed, Position }
+
+/// Anchors are local to their respective bodies. Axis is in A. Hinge
+/// displacement is measured from the relative orientation at construction.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Joint {
+    pub a: u32
+    pub b: u32
+    pub kind: JointType = .Ball
+    pub anchor_a: V3 = V3 {}
+    pub anchor_b: V3 = V3 {}
+    pub axis: V3 = V3 { y: 1.0 }
+    pub distance: f32 = 1.0
+    pub lower: f32 = -3.1415927
+    pub upper: f32 = 3.1415927
+    pub motor: Motor = .Passive
+    pub channel: u32 = 0
+    pub effort: f32 = 10.0
+    pub speed: f32 = 8.0
+    pub gain: f32 = 16.0
+    pub collide: bool = false
+}
+
+/// F = (bias + action[channel]) * force. The application point is always
+/// body local. The local switch rotates the force and pure torque as well.
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Drive {
+    pub body: u32
+    pub channel: u32
+    pub force: V3 = V3 {}
+    pub torque: V3 = V3 {}
+    pub point: V3 = V3 {}
+    pub local: bool = false
+    pub bias: f32 = 0.0
+}
+
+@derive(Copy, std.Json, Eq, Show)
+@std.Json(rename_all: "snake_case")
+pub enum Task { Free, Reach, Run, Balance, CartPole, Pendulum, Reacher }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Integrator { Auto, Symplectic, Midpoint, Rk4 }
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Solver {
+    pub integrator: Integrator = .Auto
+    pub dt: f32 = 0.016666667
+    pub substeps: u32 = 4
+    pub iterations: u32 = 8
+    /// Extra time-of-impact splits per substep. Zero uses discrete contacts.
+    pub ccd_events: u32 = 0
+    /// Fraction of each matched contact impulse reused by the next solve.
+    pub warm_start: f32 = 0.0
+    pub slop: f32 = 0.0004
+    pub margin: f32 = 0.002
+    pub correction: f32 = 0.2
+    pub joint_correction: Option<f32> = .None
+    pub recovery: f32 = 2.0
+    pub bounce_threshold: f32 = 0.25
+}
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Objective {
+    pub task: Task = .Free
+    pub body: u32 = 0
+    pub target: V3 = V3 { z: 1.0 }
+    pub radius: f32 = 0.1
+    pub min_height: f32 = -10.0
+    pub effort_cost: f32 = 0.002
+    pub horizon: u32 = 0
+}
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Randomization {
+    pub dynamics: f32 = 0.0
+    pub velocity: f32 = 0.0
+    pub translation: f32 = 0.0
+    pub target: f32 = 0.0
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Scene {
+    pub bodies: Vec<Body> = []
+    pub joints: Vec<Joint> = []
+    pub drives: Vec<Drive> = []
+    pub gravity: V3 = V3 { z: -9.81 }
+    pub solver: Solver = Solver {}
+    pub objective: Objective = Objective {}
+    pub noise: Randomization = Randomization {}
+}
+
+/// Optional resident RGB, depth and body-label planes. Views is the
+/// number of worlds per camera dispatch, starting at Camera.first.
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Sensor {
+    pub width: u32 = 0
+    pub height: u32 = 0
+    pub views: u32 = 0
+}
+
+pub fn Sensor.pixels(s: Sensor) -> u64 {
+    s.width.to_u64()*s.height.to_u64()*s.views.to_u64()
+}
+
+/// A trusted variant of the rigid simulation kernel. The shape contract
+/// is checked before allocating tensors or launching any Vulkan work.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Environment {
+    pub module: str
+    pub task: Task
+    pub bodies: u32
+    pub actions: u32
+    pub observations: u32
+}
+
+/// A single compiled topology, replicated across worlds. Independent
+/// batches may have different topologies and use separate command queues.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Config {
+    pub worlds: u32 = 1
+    pub seed: u32 = 42
+    pub autoreset: bool = true
+    pub trace_steps: u32 = 0
+    /// Action sequence capacity. Zero matches the trace length or one.
+    pub sequence_steps: u32 = 0
+    pub policies: u32 = 1
+    /// Zero gives affine tanh control. A positive width adds a hidden tanh layer.
+    pub hidden: u32 = 0
+    pub controller_channels: u32 = 0
+    pub environment: Option<Environment> = .None
+    /// Reserve a device-resident checkpoint for restore and branching.
+    pub snapshots: bool = false
+    /// Omit persistent observation, final-observation, force and contact
+    /// buffers when control and inference are internal to the simulation.
+    pub compact: bool = false
+    pub sensor: Sensor = Sensor {}
+    pub group_size: u32 = 0
+    pub fusion: u32 = 0
+    /// Approximate work per queue submission. Lower this on slow devices.
+    pub work_limit: u32 = 268435456
+    pub device: str = ""
+    pub kernel_dir: str = "build"
+}

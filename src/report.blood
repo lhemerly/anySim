@@ -1,0 +1,215 @@
+namespace anysim
+
+@derive(Copy, std.Json)
+pub struct BodyStats {
+    pub body: u32
+    pub mean_position: V3
+    pub mean_velocity: V3
+    pub min_z: f32
+    pub max_z: f32
+    pub mean_abs_y: f32
+    pub min_x: f32
+}
+
+@derive(std.Json)
+pub struct Diagnostics {
+    pub worlds: u32
+    pub reward_sum: f64
+    pub terminations: u64
+    pub time_limits: u64
+    pub numerical_faults: u64
+    pub faulted_worlds_since_reset: u64
+    pub restarts_since_seed: u64
+    pub min_elapsed: u32
+    pub max_elapsed: u32
+    pub mean_contacts: f64
+    pub state_checksum: f64
+    pub tracked: Option<BodyStats>
+    pub first_state: Vec<f32>
+}
+
+priv fn tracked_stats(p: Plan, x: [f32]) -> Option<BodyStats> {
+    if p.bodies == 0 { return .None }
+    let n = p.worlds.to_u64()
+    let base = p.tracked_body.to_u64()*n*16
+    let lo = x[base+2]
+    let hi = lo
+    let left = x[base]
+    let lateral: f64 = 0.0
+    let sums: [f64; 6] = [0.0,0.0,0.0,0.0,0.0,0.0]
+    for w in 0..n {
+        let j = base+4*w
+        lo = std.num.min(lo, x[j+2])
+        hi = std.num.max(hi, x[j+2])
+        left = std.num.min(left, x[j])
+        lateral += std.f32.abs(x[j+1]).to_f64()
+        for a in 0..3 {
+            sums[a] += x[j+a].to_f64()
+            sums[a+3] += x[j+a+8*n].to_f64()
+        }
+    }
+    let mean = [ (s/n.to_f64()).to_f32() for s in sums ]
+    .Some(BodyStats {
+        body: p.tracked_body, min_z: lo, max_z: hi, mean_position: xyz(mean[0],mean[1],mean[2]),
+        mean_velocity: xyz(mean[3],mean[4],mean[5]), mean_abs_y: (lateral/n.to_f64()).to_f32(), min_x: left
+    })
+}
+
+pub fn Batch.diagnostics(mut b: Batch) -> Diagnostics needs { anysim.vk.Api, std.Unsafe } fails { anysim.vk.Error } {
+    let n = b.shape.worlds.to_u64()
+    let totals = b.read(.Totals)?
+    let metrics = b.read(.Detail)?
+    let states = b.read(.State)?
+    let failures = b.read(.Faults)?
+    let episodes = b.read(.Episode)?
+    let restarts: u64 = 0
+    let lo = std.u32.MAX
+    let hi: u32 = 0
+    let faulted: u64 = 0
+    let sum: f64 = 0.0
+    let terminals: u64 = 0
+    let timeouts: u64 = 0
+    let invalid: u64 = 0
+    let touching: f64 = 0.0
+    for w in 0..n {
+        let j = w * 4
+        sum += totals[j].to_f64()
+        terminals += totals[j+1].to_u64()
+        timeouts += totals[j+2].to_u64()
+        invalid += totals[j+3].to_u64()
+        if failures[w] != 0.0 { faulted += 1 }
+        restarts += episodes[j+1].to_bits().to_u64()
+        let elapsed = episodes[j+2].to_bits()
+        lo = std.num.min(lo,elapsed)
+        hi = std.num.max(hi,elapsed)
+        touching += metrics[j+2].to_f64()
+    }
+    let checksum: f64 = 0.0
+    let first: Vec<f32> = []
+    for i in 0..states.len() {
+        let x = states[i]
+        if !std.f32.is_finite(x) { fail anysim.vk.Error { message: "non-finite state at offset $i" } }
+        checksum += x.to_f64() * ((i % 97) + 1).to_f64()
+        if i % (4 * n) < 4 { first.push(x) }
+    }
+    Diagnostics {
+        worlds: b.shape.worlds, reward_sum: sum, terminations: terminals, time_limits: timeouts,
+        numerical_faults: invalid, faulted_worlds_since_reset: faulted,
+        restarts_since_seed: restarts, min_elapsed: lo, max_elapsed: hi,
+        mean_contacts: touching / n.to_f64(), state_checksum: checksum,
+        tracked: tracked_stats(b.shape, states), first_state: first
+    }
+}
+
+@derive(std.Json)
+pub struct Timing {
+    pub mode: Mode
+    pub warmup_rollouts: u32
+    pub steps_per_sample: u64
+    pub median_wall_steps_per_s: f64
+    pub median_device_steps_per_s: f64
+    pub median_wall_substeps_per_s: f64
+    pub replay_count: u32
+    pub submissions_per_rollout: u64
+    pub wall_ns: Vec<u64>
+    pub device_ns: Vec<u64>
+}
+
+@derive(std.Json)
+pub struct Report {
+    pub scene: str
+    pub control: str
+    pub seed: u32
+    pub dt: f32
+    pub steps: u32
+    pub adapter: anysim.vk.Adapter
+    pub layout: Plan
+    pub device_bytes: u64
+    pub staging_bytes: u64
+    pub timing: Timing
+    pub summary_steps: u32
+    pub last_rollout: Diagnostics
+}
+
+priv fn median_rate(times: Vec<u64>, work: f64) -> f64 {
+    let sorted = times.clone()
+    sorted.sort()
+    let n = sorted.len()
+    let ns = 0.5 * (sorted[(n - 1) / 2].to_f64() + sorted[n / 2].to_f64())
+    if ns > 0.0 { work * 1000000000.0 / ns } else { 0.0 }
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Mode { Device, Record, Upload, Host }
+
+@derive(Copy)
+pub struct Benchmark {
+    pub mode: Mode = .Device
+    pub samples: u32 = 0
+    pub replays: u32 = 0
+}
+
+priv fn timed_pass(mut b: Batch, r: Rollout, mode: Mode, actions: [f32], mut frame: Frame)
+    -> u64 needs { anysim.vk.Api, std.Unsafe } fails { anysim.vk.Error } {
+    if mode == Mode.Device || mode == Mode.Record {
+        b.rollout(r)?
+        return b.gpu_ns()
+    }
+    let ns: u64 = 0
+    for _step in 0..r.steps.to_u64() {
+        if mode == Mode.Host { b.step_into(actions, mut frame)? }
+        else { b.step(actions)? }
+        ns += b.gpu_ns()
+    }
+    ns
+}
+
+/// Warm up, reset, and then advance continuously over all samples. Fixed
+/// replay counts make different launch strategies run identical trajectories.
+pub fn measure(mut b: Batch, r: Rollout, cfg: Benchmark) -> Timing
+    needs { anysim.vk.Api, std.Unsafe } fails { anysim.vk.Error } {
+    let samples = cfg.samples
+    check_request(b.shape, r)?
+    let host = cfg.mode == Mode.Host || cfg.mode == Mode.Upload
+    anysim.vk.ensure(!host || r.control == Control.Hold, "host benchmark uses --control hold")?
+    anysim.vk.ensure((cfg.mode == Mode.Record) == r.record, "recording flag and mode differ")?
+    anysim.vk.ensure(samples <= 101, "at most 101 benchmark samples")?
+    anysim.vk.ensure(samples == 0 || b.shape.autoreset, "benchmarks require autoreset to keep every world advancing")?
+    anysim.vk.ensure(cfg.replays <= 4096 && (samples > 0 || cfg.replays == 0), "invalid replay count")?
+    let actions = if host { Vec.filled<f32>(b.shape.actions.to_u64() * b.shape.worlds.to_u64(), 0.0) } else { [] }
+    let frame = if cfg.mode == Mode.Host { Frame.new(b.shape) }
+        else { Frame { observation: [], terminal_observation: [], result: [], detail: [] } }
+    let repeats: u32 = 1
+    let warmup: u32 = 0
+    if samples > 0 {
+        let begin = std.perf.now_ns()
+        while warmup < 2 || (warmup < 4096 && std.perf.now_ns() - begin < 125000000) {
+            let _ = timed_pass(mut b, r, cfg.mode, actions, mut frame)?
+            warmup += 1
+        }
+        let elapsed = std.num.max(1, (std.perf.now_ns() - begin)/warmup.to_u64())
+        repeats = if cfg.replays != 0 { cfg.replays } else { std.num.clamp(20000000 / elapsed, 1, 512).to_u32() }
+        b.reset(r.seed)?
+    }
+    let wall: Vec<u64> = []
+    let device: Vec<u64> = []
+    for _trial in 0..std.num.max(samples, 1).to_u64() {
+        let gpu: u64 = 0
+        let start = std.perf.now_ns()
+        for _j in 0..repeats.to_u64() {
+            gpu += timed_pass(mut b, r, cfg.mode, actions, mut frame)?
+        }
+        wall.push(std.perf.now_ns() - start)
+        device.push(gpu)
+    }
+    let work = r.steps.to_u64() * b.shape.worlds.to_u64() * repeats.to_u64()
+    let speed = median_rate(wall, work.to_f64())
+    Timing {
+        mode: cfg.mode, warmup_rollouts: warmup, steps_per_sample: work,
+        median_wall_steps_per_s: speed, median_device_steps_per_s: median_rate(device, work.to_f64()),
+        median_wall_substeps_per_s: speed * b.shape.substeps.to_f64(),
+        replay_count: repeats, submissions_per_rollout: b.engine.submissions()*(if host { r.steps.to_u64() } else { 1 }),
+        wall_ns: wall, device_ns: device
+    }
+}

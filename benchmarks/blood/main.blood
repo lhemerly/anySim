@@ -1,0 +1,170 @@
+namespace matchbench
+
+// Separate Blood client. Data lives on the device throughout a sequence.
+// Transfers, reset and independent trajectory replay are outside the timer.
+@derive(std.Json)
+struct Request {
+    scene: str
+    samples: u32
+    worlds: u32
+    steps: u32
+    data: str
+    warmup: u32 = 3
+    probe: u32 = 8
+    compact: bool = false
+    interactive: bool = false
+    feedback: bool = false
+    gait: bool = false
+    fusion: u32 = 0
+    iterations: u32 = 0
+    substeps: u32 = 0
+}
+
+@derive(std.Json)
+struct Measurement {
+    plan: anysim.Plan
+    device: anysim.vk.Adapter
+    arena: u64
+    wall_ns: Vec<u64>
+    gpu_ns: Vec<u64>
+    poses: Vec<f32>
+    max_replay_error: f32
+    summary: anysim.Diagnostics
+}
+
+priv fn append_poses(plan: anysim.Plan, x: [f32], k: u64, mut poses: Vec<f32>) {
+    // Skip the world body. Quaternion order here is wxyz as in MJCF.
+    let n = plan.worlds.to_u64()
+    for w in 0..k {
+        for j in 1..plan.bodies.to_u64() {
+            let base = 16*n*j+4*w
+            for a in 0..3 { poses.push(x[base+a]) }
+            poses.push(x[base+4*n+3])
+            for a in 0..3 { poses.push(x[base+4*n+a]) }
+        }
+    }
+}
+
+priv fn measure(r: Request) -> Measurement needs { anysim.vk.Api, std.sys.Fs, std.Unsafe }
+    fails { anysim.vk.Error, std.sys.IoError } {
+    anysim.vk.ensure(r.samples>0 && r.samples<=201 && r.warmup<=100 && r.steps>0 && r.steps<=512,"invalid run length")?
+    let scene = anysim.load_scene(r.scene)?
+    if r.iterations>0 { scene.solver.iterations=r.iterations }
+    if r.substeps>0 { scene.solver.substeps=r.substeps }
+    let cfg = anysim.Config {
+        worlds: r.worlds, autoreset: false, compact: r.compact,
+        sequence_steps: if r.feedback { 1 } else { r.steps }, fusion: r.fusion
+    }
+    if r.feedback {
+        let env = if r.gait {
+            anysim.Environment { module: "gait.spv", task: .Free, bodies: 10, actions: 8, observations: 16 }
+        } else {
+            anysim.Environment { module: "stabilize.spv", task: .Free, bodies: 3, actions: 1, observations: 4 }
+        }
+        cfg.environment=.Some(env)
+        anysim.vk.ensure(!r.interactive,"use a single rollout to accumulate feedback returns")?
+    }
+    let b = anysim.Batch.open(scene,cfg)?
+    defer b.close()
+    let p = b.plan()
+    anysim.vk.ensure(p.bodies>=2 && p.horizon==0 && p.kernel==0,"expected a free rigid scene")?
+    let n = r.worlds.to_u64()
+    let m = n*p.actions.to_u64()
+    let k = std.num.min(n,r.probe.to_u64())
+    let input = std.sys.Fs.read(r.data)?
+    let bytes = if r.gait { 4*n } else if r.feedback { 16*n } else { 4*(n+p.elements(.Action)) }
+    anysim.vk.ensure(!r.gait || r.feedback,"gait requires inline control")?
+    anysim.vk.ensure(input.len()==bytes,"input layout mismatch")?
+    let init = b.read(.State)?
+    for w in 0..n {
+        if r.feedback && !r.gait {
+            let x = std.f32.from_bits(std.bytes.load_u32_le(input,16*w))
+            let a = std.f32.from_bits(std.bytes.load_u32_le(input,16*w+4))
+            let v = std.f32.from_bits(std.bytes.load_u32_le(input,16*w+8))
+            let rate = std.f32.from_bits(std.bytes.load_u32_le(input,16*w+12))
+            let cart = 16*n+4*w
+            let pole = 32*n+4*w
+            init[cart]=x
+            init[cart+8*n]=v
+            init[pole]=x+0.5*std.f32.sin(a)
+            init[pole+2]=0.5*std.f32.cos(a)
+            init[pole+4*n+1]=std.f32.sin(0.5*a)
+            init[pole+4*n+3]=std.f32.cos(0.5*a)
+            init[pole+8*n]=v+0.5*rate*std.f32.cos(a)
+            init[pole+8*n+2]=-0.5*rate*std.f32.sin(a)
+            init[pole+12*n+1]=rate
+        } else {
+            let dz = std.f32.from_bits(std.bytes.load_u32_le(input,4*w))
+            for j in 1..p.bodies.to_u64() { init[16*n*j+4*w+2]+=dz }
+        }
+    }
+    let actions: Vec<f32> = if r.feedback { [] } else {
+        [std.f32.from_bits(std.bytes.load_u32_le(input,4*(i+n))) for i in 0..p.elements(.Action)]
+    }
+    if m>0 && !r.feedback { b.write(.Action,actions)? }
+    let run = anysim.Rollout { steps: r.steps, control: if r.feedback { .Inline } else if m>0 { .Sequence } else { .Hold } }
+    let wall: Vec<u64> = []
+    let gpu: Vec<u64> = []
+    let last: Vec<f32> = []
+    for i in 0..(r.samples+r.warmup).to_u64() {
+        b.reset(0)?
+        b.write(.State,init)?
+        let begin = std.perf.now_ns()
+        if r.interactive {
+            for t in 0..r.steps.to_u64() { b.step(actions[t*m..(t+1)*m])? }
+        } else { b.rollout(run)? }
+        let elapsed = std.perf.now_ns()-begin
+        if i>=r.warmup.to_u64() {
+            wall.push(elapsed)
+            if !r.interactive { gpu.push(b.gpu_ns()) }
+        }
+    }
+    last=b.read(.State)?
+    let summary = b.diagnostics()?
+    anysim.vk.ensure(summary.min_elapsed==r.steps && summary.max_elapsed==r.steps &&
+        summary.restarts_since_seed==0 && summary.faulted_worlds_since_reset==0, "incomplete physics rollout")?
+    b.reset(0)?
+    b.write(.State,init)?
+    let poses: Vec<f32> = []
+    append_poses(p,init,k,mut poses)
+    let peak: f32 = 0.0
+    for t in 0..r.steps.to_u64() {
+        if r.feedback { b.rollout(anysim.Rollout { control: .Inline })? }
+        else { b.step(actions[t*m..(t+1)*m])? }
+        let state = b.read(.State)?
+        append_poses(p,state,k,mut poses)
+        if t+1==r.steps.to_u64() {
+            for i in 0..last.len() {
+                anysim.vk.ensure(std.f32.is_finite(state[i]),"non-finite replay state")?
+                peak=std.num.max(peak,std.f32.abs(last[i]-state[i]))
+            }
+        }
+    }
+    Measurement { plan: p, device: b.adapter(), arena: b.device_bytes(), wall_ns: wall,
+        gpu_ns: gpu, poses, max_replay_error: peak, summary }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, anysim.vk.Api, std.Unsafe } {
+        try {
+            let args = std.os.args()
+            anysim.vk.ensure(args.len()==1,"usage: build/matchbench request.json")?
+            let raw = std.sys.Fs.read(args[0])?
+            let r = std.json.decode_bytes<Request>(raw) catch {
+                err => fail anysim.vk.Error { message: err.format_in(raw) }
+            }
+            let result = measure(r)?
+            std.sys.Stdio.write_out(std.json.encode(result))?
+            0
+        } catch {
+            anysim.vk.Error { message } => {
+                std.sys.Stdio.eprintln(message)
+                1
+            }
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("benchmark file or output error")
+                1
+            }
+        }
+    }
+}

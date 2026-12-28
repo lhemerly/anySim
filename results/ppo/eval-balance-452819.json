@@ -1,0 +1,1 @@
+{"zero":{"seed":89173,"worlds":4096,"mean_return":51.625210157595575,"mean_length":64.3681640625,"terminated":4096,"timed_out":0,"final_successes":0},"trained":{"seed":89173,"worlds":4096,"mean_return":399.8815260231495,"mean_length":400.0,"terminated":0,"timed_out":4096,"final_successes":0},"device_ns":11891440}

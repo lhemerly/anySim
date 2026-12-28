@@ -1,0 +1,180 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "worlds.glsl"
+
+// Reduced coordinates, one complete mechanism per invocation. A constant
+// action is held across all RK4 stages within a control interval.
+const uint CART=4u, PENDULUM=5u, REACHER=6u;
+
+vec2 acceleration(vec2 q, vec2 v, vec2 action, vec4 scale) {
+    float g = -model[0].z*scale.x;
+    vec2 drive = action*(scale.w/scale.y);
+    if (SYSTEM==PENDULUM) {
+        return vec2(1.5*g*sin(q.x)+6.0*drive.x,0);
+    }
+    float s=sin(q.y), c=cos(q.y);
+    float a,b,d;
+    vec2 rhs;
+    if (SYSTEM==CART) {
+        // Cart mass 1, pole mass 0.1, centre of mass 0.5 above the hinge.
+        a=1.1; b=0.05*c; d=1.0/30.0;
+        rhs=vec2(10.0*drive.x+0.05*s*v.y*v.y,0.05*g*s);
+    } else {
+        // Identical uniform 0.5 m rods, 1 kg each, moving horizontally.
+        a=5.0/12.0+0.25*c; b=1.0/12.0+0.125*c; d=1.0/12.0;
+        vec2 coriolis=0.125*s*vec2(-v.y*(2.0*v.x+v.y),v.x*v.x);
+        rhs=2.0*drive-coriolis-(0.08*scale.z/scale.y)*v;
+    }
+    return mat2(d,-b,-b,a)*rhs/(a*d-b*b);
+}
+vec4 flow(vec4 y, vec2 a, vec4 d) { return vec4(y.zw,acceleration(y.xy,y.zw,a,d)); }
+vec4 integrate(vec4 y, vec2 a, vec4 d) {
+    float dt = model[0].w/float(run.substeps);
+    for (uint i=0u;i<run.substeps;++i) {
+        vec4 k1=flow(y,a,d);
+        vec4 k2=flow(y+(dt*0.5)*k1,a,d);
+        vec4 k3=flow(y+(dt*0.5)*k2,a,d);
+        vec4 k4=flow(y+dt*k3,a,d);
+        y += (dt/6.0)*((k1+k4)+2.0*(k2+k3));
+        if (SYSTEM==PENDULUM) y.z=clamp(y.z,-8.0,8.0);
+        if (SYSTEM==REACHER) y.zw=clamp(y.zw,vec2(-20),vec2(20));
+    }
+    if (SYSTEM!=CART) y.xy-=TAU*floor((y.xy+PI)/TAU);
+    return y;
+}
+
+void initialize(uint w, inout Episode e, out vec4 y, out vec4 scale, out vec2 target) {
+    restart(w,e);
+    uint k=episodeSeed(e);
+    scale=domainScale(k);
+    vec4 u=vec4(noise3(k,0u),sampleNoise(k,3u));
+    target=vec2(0);
+    if (SYSTEM==CART) y=0.05*u;
+    if (SYSTEM==PENDULUM) y=vec4(PI*u.x,0,u.z,0);
+    if (SYSTEM==REACHER) {
+        float direction=PI*sampleNoise(k,4u);
+        float radius=0.60+0.35*sampleNoise(k,5u);
+        target=radius*vec2(cos(direction),sin(direction));
+        y=vec4(PI*u.xy,0.1*u.zw);
+    }
+}
+
+struct Observation { vec4 position; vec4 motion; vec2 delta; };
+
+Observation measure(vec4 y, vec2 target) {
+    if (SYSTEM==CART) return Observation(y.xzyw,vec4(0),vec2(0));
+    if (SYSTEM==PENDULUM) return Observation(vec4(cos(y.x),sin(y.x),y.z,0),vec4(0),vec2(0));
+    vec2 c=cos(y.xy),s=sin(y.xy);
+    vec2 tip=0.5*(vec2(c.x,s.x)+mat2(c.x,s.x,-s.x,c.x)*vec2(c.y,s.y));
+    return Observation(vec4(c,s),vec4(y.zw,target),tip-target);
+}
+float component(Observation x, uint i) {
+    if (i<4u) return x.position[i];
+    if (i<8u) return x.motion[i-4u];
+    return x.delta[i-8u];
+}
+
+vec2 act(uint w, Episode e, Observation x, uint tick) {
+    vec2 u=vec2(0);
+    if (HIDDEN>0u && run.operation==POLICY) {
+        for (uint a=0u;a<INPUTS;++a) u[a]=io[row(w,a)+HIDDEN];
+        for (uint i=0u;i<HIDDEN;++i) {
+            uint base=network(w)+i*(OUTPUTS+1u);
+            float z=io[base+OUTPUTS];
+            for (uint j=0u;j<OUTPUTS;++j) z+=io[base+j]*component(x,j);
+            z=tanh(z);
+            for (uint a=0u;a<INPUTS;++a) u[a]+=z*io[row(w,a)+i];
+        }
+        return tanh(u);
+    }
+    for (uint a=0u; a<INPUTS; ++a) {
+        if (run.operation!=POLICY) u[a]=externalAction(w,a,tick,e);
+        else {
+            uint b=row(w,a);
+            float z=io[b+OUTPUTS];
+            for (uint j=0u;j<OUTPUTS;++j) z+=io[b+j]*component(x,j);
+            u[a]=tanh(z);
+        }
+    }
+    return u;
+}
+
+// With manual reset the episode may end before the requested trajectory.
+// Zero elapsed time marks padding and never occurs on a valid transition.
+void padTrace(uint w,uint first) {
+    if (!recording()) return;
+    for (uint t=first;t<run.first+run.duration;++t) {
+        uint base=baseIndex(w,t);
+        for (uint c=0u;c<WIDTH;++c) history[base+c*run.n]=0.0;
+    }
+}
+
+void main() {
+    uint w=run.option0+groupNumber()*REPLICAS+gl_LocalInvocationIndex;
+    if (w>=(run.option1==0u ? run.n : run.option1)) return;
+    if (run.operation<REFRESH && !subset(w)) return;
+    vec4 sum=run.first==0u ? vec4(0) : data[slot(w,SUMS)];
+    if (run.operation>=CONSTANT && !autoplay() && ended(data[slot(w,REWARD)])) {
+        data[slot(w,SUMS)]=sum;
+        padTrace(w,run.first);
+        return;
+    }
+    Episode e=readEpisode(w);
+    vec4 y=data[w];
+    vec4 scale=data[slot(w,DOMAIN)];
+    vec2 goal=data[slot(w,GOAL)].xy;
+    if (run.operation<REFRESH) initialize(w,e,y,scale,goal);
+    Observation x=measure(y,goal);
+    vec4 r=vec4(0), m=vec4(0);
+    if (run.operation>=CONSTANT) {
+        for (uint i=0u;i<run.duration;++i) {
+            uint tick=run.first+i;
+            uint base=baseIndex(w,tick);
+            vec2 u=act(w,e,x,tick);
+            if (recording()) {
+                for (uint j=0u;j<OUTPUTS;++j) history[base+j*run.n]=component(x,j);
+                for (uint j=0u;j<INPUTS;++j) history[base+(OUTPUTS+j)*run.n]=u[j];
+            }
+            vec4 initial=y;
+            y=integrate(y,u,scale);
+            bool error=failed(y);
+            if (error) y=vec4(0);
+            x=measure(y,goal);
+            bool done=false, success=false;
+            float reward;
+            if (SYSTEM==CART) {
+                done=abs(y.x)>2.4 || abs(y.y)>PI/15.0;
+                reward=1.0;
+            } else if (SYSTEM==PENDULUM) {
+                reward=-initial.x*initial.x-0.1*initial.z*initial.z-0.004*u.x*u.x;
+                success=abs(y.x)<0.1 && abs(y.z)<0.25;
+            } else {
+                float distance=length(x.delta);
+                reward=-distance-model[3].x*dot(u,u);
+                success=distance<model[2].w;
+            }
+            r=finish(e,error ? -100.0 : reward,done||error);
+            m=vec4(float(e.elapsed),float(success),0,float(error));
+            sum+=vec4(r.xyz,m.w);
+            if (recording()) {
+                for (uint j=0u;j<OUTPUTS;++j) history[base+(OUTPUTS+INPUTS+j)*run.n]=component(x,j);
+                saveOutcomes(base,r,m);
+            }
+            if (ended(r)) {
+                if (!COMPACT) for (uint j=0u;j<OUTPUTS;++j) io[slot(w,OUTPUTS+j)]=component(x,j);
+                if (!autoplay()) { padTrace(w,tick+1u); break; }
+                initialize(w,e,y,scale,goal);
+                x=measure(y,goal);
+            }
+        }
+    }
+    if (!COMPACT) for (uint j=0u;j<OUTPUTS;++j) io[slot(w,j)]=component(x,j);
+    data[w]=y;
+    data[slot(w,GOAL)]=vec4(goal,0,0);
+    data[slot(w,DOMAIN)]=scale;
+    data[slot(w,REWARD)]=r;
+    data[slot(w,METRICS)]=m;
+    data[slot(w,SUMS)]=sum;
+    noteFailure(w,sum);
+    storeEpisode(w,e);
+}

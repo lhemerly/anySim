@@ -1,0 +1,114 @@
+namespace anysim
+
+test "resident snapshot rewinds physics, episode, cache and controller state" {
+    provide { std.sys.Host, std.Unsafe, anysim.vk.Api } {
+        let s = walker()
+        s.solver.warm_start = 0.8
+        s.objective.horizon = 80
+        let cfg = Config {
+            worlds: 29, snapshots: true, controller_channels: 1, trace_steps: 23,
+            sensor: Sensor { width: 11, height: 13, views: 5 }
+        }
+        let b = Batch.open(s,cfg)?
+        defer b.close()
+        b.set_controller(anysim.vk.Kernel.load("build/feedback.spv")?)?
+        assert (try b.restore()).is_err()
+        assert (try b.replicate(1,.None)).is_err()
+        b.rollout(Rollout { control: .Shader, steps: 66 })?
+        b.capture(Camera.preset("walker"))?
+        let staging = b.staging_bytes()
+        b.checkpoint()?
+        let r = Rollout { control: .Shader, steps: 23, record: true }
+        b.rollout(r)?
+        b.restore()?
+        assert b.staging_bytes() == staging
+        let checkpoint = b.read(.ContactCache)?
+        assert checkpoint.len()>0 && checkpoint.any(|x| x>0.0)
+        let forces = b.read(.Contacts)?
+        let pixels = b.read(.RGB)?
+        let before = b.read(.Observation)?
+        let memory = b.read(.ControllerMemory)?
+        assert memory[7]==66.0
+        b.rollout(r)?
+        let t = b.read(.Trace)?
+        let x = b.read(.State)?
+        let e = b.read(.Episode)?
+        assert b.read(.ControllerMemory)?[7]==9.0
+        b.reset(123)?
+        b.restore()?
+        assert b.read(.Observation)? == before && b.read(.ControllerMemory)? == memory
+        assert b.read(.Contacts)? == forces && b.read(.ContactCache)? == checkpoint
+        assert b.read(.RGB)? == pixels && b.read(.Trace)? == t
+        b.rollout(r)?
+        assert same_bits(t,b.read(.Trace)?) && same_bits(e,b.read(.Episode)?)
+        assert same_bits(x,b.read(.State)?)
+    }
+}
+
+test "branch gathers arbitrary parent worlds with paired or independent streams" {
+    provide { std.sys.Host, std.Unsafe, anysim.vk.Api } {
+        let n: u64 = 131
+        let s = cartpole()
+        s.objective.horizon = 7
+        let b = Batch.open(s,Config { worlds: n.to_u32(), snapshots: true, seed: 16, work_limit: 777 })?
+        defer b.close()
+        b.rollout(Rollout { steps: 3, control: .Random })?
+        let original = b.read(.State)?
+        let episode = b.read(.Episode)?
+        b.checkpoint()?
+        assert b.engine.submissions()>1
+        let ids = [((3*i+5)%n).to_u32() for i in 0..n]
+        b.branch(ids,.None)?
+        assert b.engine.submissions()>1
+        let x = b.read(.State)?
+        let e = b.read(.Episode)?
+        for i in 0..n {
+            for j in 0..4 {
+                let k = 4*ids[i].to_u64()+j
+                assert x[4*i+j] == original[k]
+                assert e[4*i+j].to_bits() == episode[k].to_bits()
+            }
+        }
+        assert (try b.branch([0],.None)).is_err()
+        ids[1] = n.to_u32()
+        assert (try b.branch(ids,.None)).is_err()
+        assert (try b.replicate(0,.None)).is_err()
+        b.replicate(3,.None)?
+        b.rollout(Rollout { steps: 5, control: .Random })?
+        let same = b.read(.State)?
+        for i in 3..n {
+            for j in 0..4 { assert same[4*i+j]==same[4*(i%3)+j] }
+        }
+        b.replicate(1,.Some(4))?
+        let replicas = b.read(.State)?
+        b.rollout(Rollout { steps: 5, control: .Random })?
+        let independent = b.read(.State)?
+        for i in 1..n {
+            assert replicas[4*i] == original[0]
+            assert independent[4*i] != independent[0]
+        }
+        b.restore()?
+        assert b.read(.State)? == original
+    }
+}
+
+test "fault signal survives autoreset and subsequent clean requests" {
+    provide { std.sys.Host, std.Unsafe, anysim.vk.Api } {
+        let b = Batch.open(cartpole(),Config { worlds: 3 })?
+        defer b.close()
+        assert b.plan().snapshot_words()==0
+        assert (try b.checkpoint()).is_err()
+        let x = b.read(.State)?
+        x[7] = 1.0e30
+        b.write(.State,x)?
+        b.rollout(Rollout {})?
+        assert b.diagnostics()?.numerical_faults == 1
+        b.rollout(Rollout {})?
+        let d = b.diagnostics()?
+        assert d.numerical_faults == 0 && d.faulted_worlds_since_reset == 1
+        b.reset_mask([1.0,0.0,0.0],.None)?
+        assert b.read(.Faults)? == [0.0,1.0,0.0]
+        b.reset_mask([0.0,1.0,0.0],.None)?
+        assert b.diagnostics()?.faulted_worlds_since_reset == 0
+    }
+}

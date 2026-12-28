@@ -1,0 +1,148 @@
+namespace anysim
+
+@derive(Copy)
+priv struct Pair { a: u32, b: u32, kind: u32, color: u32 = 0 }
+
+priv fn kind(j: JointType) -> u32 {
+    match j { .Ball => 1, .Distance => 2, .Hinge => 3, .Fixed => 4, .Slider => 5 }
+}
+
+priv fn motor_id(m: Motor) -> f32 {
+    match m { .Passive => 0.0, .Effort => 1.0, .Speed => 2.0, .Position => 3.0 }
+}
+
+priv fn validate_joint(j: Joint, s: Scene, i: u64) fails { anysim.vk.Error } {
+    let a = j.a.to_u64()
+    let b = j.b.to_u64()
+    let count = s.bodies.len()
+    anysim.vk.ensure(a < count && b < count && a != b, "bad links for joint $i")?
+    anysim.vk.ensure(s.bodies[a].mass > 0.0 || s.bodies[b].mass > 0.0, "joint $i connects only static links")?
+    anysim.vk.ensure(bounded(j.anchor_a) && bounded(j.anchor_b) && positive(j.axis.length()), "invalid anchors or axis on joint $i")?
+    anysim.vk.ensure(positive(j.distance), "invalid rest length on joint $i")?
+    let limit: f32 = if j.kind == JointType.Hinge { std.f32.PI } else { 10000.0 }
+    anysim.vk.ensure(within(j.lower, -limit, j.upper) && within(j.upper, j.lower, limit), "invalid limits on joint $i")?
+    anysim.vk.ensure(within(j.effort, 0.0, 1000000.0) && within(j.speed, 0.0, 10000.0) && within(j.gain, 0.0, 10000.0), "invalid motor settings on joint $i")?
+    if j.motor != Motor.Passive {
+        anysim.vk.ensure((j.kind is .Hinge | .Slider) && j.channel < 64 && j.effort > 0.0, "invalid motor on joint $i")?
+    }
+}
+
+priv fn pack_joints(s: Scene, mut data: Vec<f32>) {
+    for j in s.joints {
+        let reference = s.bodies[j.a.to_u64()].rotation.unit().inverse().compose(s.bodies[j.b.to_u64()].rotation.unit())
+        emit(mut data, j.anchor_a, j.distance)
+        emit(mut data, j.anchor_b, motor_id(j.motor))
+        emit(mut data, j.axis.scale(1.0 / j.axis.length()), j.channel.to_f32())
+        emit(mut data, reference.vector(), reference.w)
+        vec4(mut data, j.lower, j.upper, j.gain, j.speed)
+        vec4(mut data, j.effort, 0.0, 0.0, 0.0)
+    }
+}
+
+priv fn pack_bodies(s: Scene, mut data: Vec<f32>, mut p: Plan) -> Vec<u32> fails { anysim.vk.Error } {
+    let tags: Vec<u32> = []
+    for d in s.drives {
+        anysim.vk.ensure(d.body < p.bodies && s.bodies[d.body.to_u64()].mass > 0.0, "invalid drive body")?
+        anysim.vk.ensure(d.channel < 64 && within(d.bias, -1000.0, 1000.0), "invalid drive channel or bias")?
+        anysim.vk.ensure(bounded(d.force) && bounded(d.torque) && bounded(d.point), "invalid drive vector")?
+        p.actions = std.num.max(p.actions, d.channel + 1)
+    }
+    let offset: u32 = 0
+    for i in 0..s.bodies.len() {
+        let b = s.bodies[i]
+        let g = geometry(b, i)?
+        let q = b.rotation.unit()
+        tags.push(g.kind)
+        let count: u32 = 0
+        for d in s.drives {
+            if d.body.to_u64() == i { count += 1 }
+        }
+        emit(mut data, b.position, inv(b.mass))
+        emit(mut data, q.vector(), q.w)
+        emit(mut data, b.velocity, b.friction)
+        emit(mut data, b.spin, b.restitution)
+        emit(mut data, g.dimensions, g.bound)
+        emit(mut data, g.inverse, g.kind.to_f32())
+        vec4(mut data, b.drag, b.angular_drag, offset.to_f32(), count.to_f32())
+        offset += count
+    }
+    tags
+}
+
+priv fn pack_drives(s: Scene, mut data: Vec<f32>) {
+    for i in 0..s.bodies.len() {
+        for d in s.drives {
+            if d.body.to_u64() == i {
+                emit(mut data, d.force, d.channel.to_f32())
+                emit(mut data, d.torque, toggle(d.local))
+                emit(mut data, d.point, d.bias)
+            }
+        }
+    }
+}
+
+priv fn candidate(s: Scene, a: u32, b: u32) -> bool {
+    let x = s.bodies[a.to_u64()]
+    let y = s.bodies[b.to_u64()]
+    if x.mass + y.mass == 0.0 || (x.mask & y.group) == 0 || (y.mask & x.group) == 0 {
+        return false
+    }
+    for j in s.joints {
+        if !j.collide && ((a == j.a && b == j.b) || (a == j.b && b == j.a)) { return false }
+    }
+    true
+}
+
+// One bit per moving body. A static collider is shared read-only, so a
+// single floor can participate in all the contacts of one parallel color.
+priv fn color(s: Scene, mut pairs: Vec<Pair>) -> u32 {
+    let writers: Vec<u64> = []
+    for e in mut pairs {
+        let a = e.a.to_u64()
+        let b = e.b.to_u64()
+        let access: u64 = 0
+        if s.bodies[a].mass > 0.0 { access |= 1 << a }
+        if s.bodies[b].mass > 0.0 { access |= 1 << b }
+        let c: u64 = 0
+        while c < writers.len() && (writers[c] & access) != 0 { c += 1 }
+        if c == writers.len() { writers.push(0) }
+        writers[c] |= access
+        e.color = c.to_u32()
+    }
+    writers.len().to_u32()
+}
+
+priv fn build_graph(s: Scene, mut p: Plan, mut data: Vec<f32>) fails { anysim.vk.Error } {
+    let n = s.bodies.len()
+    anysim.vk.ensure(n >= 1 && n <= 64, "rigid scenes need 1..64 bodies")?
+    anysim.vk.ensure(s.objective.body.to_u64() < n, "tracked body outside scene")?
+    anysim.vk.ensure(s.joints.len() <= 512 && s.drives.len() <= 512, "too many joints or drives")?
+    p.bodies = n.to_u32()
+    p.observations = 13 * p.bodies + 3
+    let tags = pack_bodies(s, mut data, mut p)?
+    let pairs: Vec<Pair> = []
+    for i in 0..s.joints.len() {
+        let j = s.joints[i]
+        validate_joint(j, s, i)?
+        if j.motor != Motor.Passive { p.actions = std.num.max(p.actions, j.channel + 1) }
+        let k = kind(j.kind)
+        pairs.push(Pair { a: j.a, b: j.b, kind: k })
+        p.features |= 1 << (16 + k)
+    }
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if !candidate(s, i.to_u32(), j.to_u32()) { continue }
+            let (a, b) = if tags[i] <= tags[j] { (i, j) } else { (j, i) }
+            pairs.push(Pair { a: a.to_u32(), b: b.to_u32(), kind: 0 })
+            p.features |= 1 << (4 * tags[a] + tags[b])
+        }
+    }
+    anysim.vk.ensure(pairs.len() <= 512, "more than 512 edges, narrow collision masks or reduce scene size")?
+    p.edges = pairs.len().to_u32()
+    p.colors = color(s, mut pairs)
+    for e in pairs {
+        vec4(mut data, e.a.to_f32(), e.b.to_f32(), e.kind.to_f32(), e.color.to_f32())
+    }
+    pack_joints(s, mut data)
+    pack_drives(s, mut data)
+}

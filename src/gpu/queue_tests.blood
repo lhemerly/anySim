@@ -1,0 +1,118 @@
+namespace anysim.vk
+
+test "direct Vulkan API and nested pointers" {
+    provide { Api } {
+        let v: u32 = 0
+        assert Api.version(mut v) == 0
+        assert (v >> 22) >= 1
+        let xs: Vec<u64> = [987, 654]
+        let addr = Api.words(xs)
+        provide { std.Unsafe } {
+            assert std.ffi.Ptr.from_raw<u64>(addr).read_at(1) == xs[1]
+        }
+    }
+}
+
+test "LP64 Vulkan records match Vulkan 1.1" {
+    assert std.mem.size_of<InstanceInfo>() == 64
+    assert std.mem.size_of<DeviceInfo>() == 72
+    assert std.mem.size_of<BufferInfo>() == 56
+    assert std.mem.size_of<Requirements>() == 24
+    assert std.mem.size_of<MemoryInfo>() == 32
+    assert std.mem.size_of<PoolInfo>() == 24
+    assert std.mem.size_of<CommandInfo>() == 32
+    assert std.mem.size_of<QueryInfo>() == 32
+    assert std.mem.size_of<FenceInfo>() == 24
+    assert std.mem.size_of<BindingsInfo>() == 32
+    assert std.mem.size_of<SetPoolInfo>() == 40
+    assert std.mem.size_of<SetInfo>() == 40
+    assert std.mem.size_of<SetWrite>() == 64
+    assert std.mem.size_of<LayoutInfo>() == 48
+    assert std.mem.size_of<ModuleInfo>() == 40
+    assert std.mem.size_of<PipelineInfo>() == 96
+    assert std.mem.size_of<BeginInfo>() == 32
+    assert std.mem.size_of<SubmitInfo>() == 72
+    assert std.mem.size_of<MemoryBarrier>() == 24
+    assert std.mem.size_of<CopyRegion>() == 24
+}
+
+test "open compute queue" {
+    provide { Api } {
+        let a = probe("")?
+        assert !a.name.is_empty() && a.max_group >= 128
+        assert a.max_range >= 134217728
+        assert a.max_x >= 65535
+        assert a.shared_bytes >= 16384
+        assert a.alignment > 0
+    }
+}
+
+test "allocate upload and release Vulkan memory in Blood" {
+    provide { Api, std.Unsafe } {
+        let e = Engine.open("", [16, 7000, 8, 0])?
+        defer e.close()
+        assert e.span(1).words == 7000
+        e.reserve(5000)?
+        e.put(4094, [1.0, -0.25, 12.0])?
+        let v = Vec.filled<f32>(3, 0.0)
+        e.get(4094, mut v)?
+        assert v[1] == -0.25 && v[2] == 12.0
+    }
+}
+
+test "1031 ballistic worlds use specialization, dispatch, barriers and replay" {
+    provide { Api, std.Unsafe, std.sys.Host } {
+        let code = Kernel.load("build/ballistic.spv")?
+        let n: u64 = 1031
+        let e = Engine.open("", [4 * n])?
+        defer e.close()
+        let pipe = e.compile(code, [64, n.to_u32()])?
+        let input = Vec.filled<f32>(4 * n, 0.0)
+        for i in 0..n {
+            input[i * 4] = i.to_f32()
+            input[i * 4 + 1] = 10.0
+            input[i * 4 + 2] = 2.0
+        }
+        let all = e.span(0)
+        e.upload(all, input)?
+        e.begin()?
+        e.start_timer()
+        let constants: [u32; 2] = [std.f32.to_bits(0.125), std.f32.to_bits(-8.0)]
+        for i in 0..4 {
+            if i > 0 { e.depends() }
+            e.dispatch(pipe, 17, constants)?
+        }
+        e.stop_timer()
+        e.run()?
+        e.submit()?
+        e.wait()?
+        let result = e.read(all)?
+        for i in 0..n {
+            assert result[4 * i] == i.to_f32() + 2.0
+            assert result[4 * i + 1] == 6.0
+            assert result[4 * i + 3] == -8.0
+        }
+    }
+}
+
+test "transfer windows bound staging and keep a partial tail" {
+    provide { Api, std.Unsafe } {
+        let words: u64 = 4194304+37
+        let e = Engine.open("",[words])?
+        defer e.close()
+        let span = e.span(0)
+        let values = Vec.filled<f32>(words,0.125)
+        values[4194303] = 3.0
+        values[4194304] = 4.0
+        values[words-1] = -3.25
+        e.upload(span,values)?
+        assert values==e.read(span)?
+        assert e.staging_bytes()<=16*1024*1024
+        e.begin()?
+        e.clear()?
+        assert e.submissions()==2
+        e.run()?
+        let tail = e.read(span.sub(words-38,38))?
+        assert tail.all(|x| x==0.0)
+    }
+}

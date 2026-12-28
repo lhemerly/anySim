@@ -1,0 +1,114 @@
+namespace anysim
+
+/// Receding-horizon random shooting. Each proposal holds one action for
+/// the lookahead, then only the best action's first transition is taken.
+@derive(Copy, std.Json)
+pub struct Shooting {
+    pub steps: u32 = 120
+    pub candidates: u32 = 64
+    pub lookahead: u32 = 12
+    pub seed: u32 = 42
+}
+
+@derive(std.Json)
+pub struct Planning {
+    pub settings: Shooting
+    pub adapter: anysim.vk.Adapter
+    pub layout: Plan
+    pub device_bytes: u64
+    pub wall_ns: u64
+    pub device_ns: u64
+    pub zero: Evaluation
+    pub controlled: Evaluation
+}
+
+priv fn validate_shooting(s: Shooting) fails { anysim.vk.Error } {
+    anysim.vk.ensure(s.candidates>=3 && s.candidates<=128,"expected 3..128 candidates per world")?
+    anysim.vk.ensure(s.lookahead>0 && s.lookahead<=1024 && s.steps>0 && s.steps<=4096,"lookahead must be 1..1024 and decisions 1..4096")?
+}
+
+priv fn decision(mut b: Batch, kernel: u64, s: Shooting, t: u32) needs { anysim.vk.Api } fails { anysim.vk.Error } {
+    let p = b.shape
+    let groups = p.worlds/s.candidates
+    let seed = std.u32.wrapping_add(s.seed,t)
+    let push = constants(p,15,1,0,seed,0)
+    push[14] = s.candidates
+    push[15] = s.lookahead
+    snapshot_pass(mut b,0,1,.None)?
+    b.engine.depends()
+    b.engine.dispatch(kernel,groups,push)?
+    b.engine.depends()
+    dispatch_rollout(mut b,Rollout { steps: s.lookahead })?
+    b.engine.depends()
+    push[1] = 16
+    b.engine.dispatch(kernel,groups,push)?
+    b.engine.depends()
+    snapshot_pass(mut b,1,1,.None)?
+    b.engine.depends()
+    // Only committed steps accumulate in Totals. Candidate scores and
+    // episode state were discarded when the checkpoint was restored.
+    dispatch_interval(mut b,Rollout { seed },t)?
+}
+
+/// Uses the first (worlds/candidates) input worlds. The remaining columns
+/// are scratch replicas. The resident checkpoint is replaced by this call.
+pub fn Batch.shoot(mut b: Batch, s: Shooting, kernel: anysim.vk.Kernel) -> (u64,u64)
+    needs { anysim.vk.Api } fails { anysim.vk.Error } {
+    validate_shooting(s)?
+    let p = b.shape
+    anysim.vk.ensure(!p.autoreset && p.snapshots && p.worlds%s.candidates==0,
+        "shooting needs snapshots, manual reset and evenly sized candidate groups")?
+    anysim.vk.ensure(p.actions>0 && (p.kernel!=0 || !p.environment.is_empty()),"shooting requires actions and an objective")?
+    let keys = specialization(p)
+    keys[0] = 128
+    let id = b.engine.replace(b.planner,kernel,keys)?
+    b.planner = .Some(id)
+    let start = std.perf.now_ns()
+    let ns: u64 = 0
+    b.checkpoint()?
+    ns += b.gpu_ns()
+    b.replicate(p.worlds/s.candidates,.None)?
+    ns += b.gpu_ns()
+    let tick: u32 = 0
+    let split: u32 = if p.kernel>=4 { 64 } else { 8 }
+    while tick<s.steps {
+        let end = std.num.min(tick+split,s.steps)
+        b.engine.begin()?
+        b.engine.start_timer()
+        while tick<end {
+            decision(mut b,id,s,tick)?
+            tick+=1
+            if tick<end { b.engine.depends() }
+        }
+        b.engine.stop_timer()
+        b.engine.run()?
+        ns += b.gpu_ns()
+    }
+    (std.perf.now_ns()-start,ns)
+}
+
+priv fn evaluate_real(mut b: Batch, cfg: Config) -> Evaluation needs { anysim.vk.Api, std.Unsafe } fails { anysim.vk.Error } {
+    let metrics = b.read(.Detail)?
+    let total = b.read(.Totals)?
+    summarize(cfg.seed,cfg.worlds,0,metrics,total)?
+}
+
+/// Evaluate zero input and model predictive control on identical starts.
+pub fn predict(scene: Scene, cfg: Config, s: Shooting)
+    -> Planning needs { anysim.vk.Api, std.sys.Fs, std.Unsafe } fails { anysim.vk.Error } {
+    validate_shooting(s)?
+    anysim.vk.ensure(cfg.worlds>0 && cfg.worlds<=4194304/s.candidates,"reduce parents or candidates")?
+    let setup = Config {
+        worlds: cfg.worlds*s.candidates, snapshots: true, autoreset: false, policies: 1, trace_steps: 0, ..cfg.clone()
+    }
+    let code = anysim.vk.Kernel.load(std.path.join(cfg.kernel_dir,"shooting.spv"))?
+    let b = Batch.open(scene,setup)?
+    defer b.close()
+    b.checkpoint()?
+    b.rollout(Rollout { steps: s.steps })?
+    let zero = evaluate_real(mut b,cfg)?
+    b.restore()?
+    let (wall_ns,device_ns) = b.shoot(s,code)?
+    let controlled = evaluate_real(mut b,cfg)?
+    Planning { settings: s, adapter: b.adapter(), layout: b.plan(), device_bytes: b.device_bytes(), wall_ns, device_ns, zero, controlled }
+}

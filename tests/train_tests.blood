@@ -1,0 +1,67 @@
+namespace anysim
+
+test "device-resident training improves held-out cartpole" {
+    provide { std.sys.Host, anysim.vk.Api, std.Unsafe } {
+        let cfg = Config { worlds: 4096, policies: 128, autoreset: false }
+        let report = learn(cartpole(), cfg, Search {})?
+        assert report.zero.mean_return < 100.0
+        assert report.trained.mean_return >= 450.0
+        assert report.trained.terminated == 0
+        assert report.trained.timed_out == cfg.worlds.to_u64()
+        assert report.active_steps >= cfg.worlds.to_u64() * 48
+        assert report.active_steps <= cfg.worlds.to_u64() * 48 * 500
+
+        // Start from identical samples, then run policy and dynamics entirely
+        // on the host with the double-precision reference integrator.
+        let sampled = Batch.open(cartpole(), Config { worlds: 64, seed: report.trained.seed })?
+        defer sampled.close()
+        let init = sampled.read(.State)?
+        let w = report.policy.weights
+        for i in 0..64 {
+            let j = 4*i
+            let p = Reference { x: init[j].to_f64(), y: init[j+1].to_f64(), u: init[j+2].to_f64(), v: init[j+3].to_f64() }
+            for _step in 0..500 {
+                let z = w[0].to_f64()*p.x + w[1].to_f64()*p.u + w[2].to_f64()*p.y + w[3].to_f64()*p.v + w[4].to_f64()
+                p = reference(.CartPole, p, std.f64.tanh(z), 0.0, 0.02)
+                assert std.f64.abs(p.x) < 2.4
+                assert std.f64.abs(p.y) < std.f64.PI/15.0
+            }
+        }
+    }
+}
+
+test "active transition count is exact past float32 integer precision" {
+    provide { std.sys.Host, anysim.vk.Api, std.Unsafe } {
+        let s = pendulum()
+        s.objective.horizon = 0
+        let cfg = Config { worlds: 65538, policies: 2, autoreset: false }
+        let result = learn(s, cfg, Search { generations: 3, steps: 257, top: 1 })?
+        assert result.active_steps == 65538*257*3
+    }
+}
+
+test "learned motor policy stabilizes the articulated balance task" {
+    provide { std.sys.Host, anysim.vk.Api, std.Unsafe } {
+        let cfg = Config { worlds: 1024, policies: 128, autoreset: false }
+        let report = learn(balance(), cfg, Search { steps: 400, generations: 64 })?
+        assert report.zero.mean_length < 100.0
+        assert report.trained.mean_length > 390.0
+        assert report.trained.timed_out > 1000
+        let restored = std.json.decode<Policy>(std.json.encode(report.policy))?
+        let fresh = compare(balance(), Config { worlds: 512, seed: 80818 }, restored, 400)?
+        assert fresh.trained.mean_return > 380.0
+        assert fresh.zero.mean_return < 90.0
+    }
+}
+
+test "seeded neural training can break hidden symmetry and reload" {
+    provide { std.sys.Host, anysim.vk.Api, std.Unsafe } {
+        let cfg = Config { worlds: 4096, policies: 128, autoreset: false, hidden: 8 }
+        let report = learn(cartpole(), cfg, Search { generations: 64 })?
+        assert report.policy.hidden == 8
+        assert report.policy.weights.len() == 49
+        assert report.trained.mean_length > 450.0
+        let reloaded = std.json.decode<Policy>(std.json.encode(report.policy))?
+        assert compare(cartpole(), Config { worlds: 256, seed: 7284 }, reloaded, 500)?.trained.mean_length > 450.0
+    }
+}

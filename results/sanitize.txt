@@ -1,0 +1,38 @@
+blood test --asan --engine native --timeout 120 --show-output
+query-v2 test scope=workspace sanitizer=asan
+anysim.3D powered two-link mechanism converges toward the independent planar solution (depth 0, Direct) native
+  pass cases=1
+peak angular errors in radians, split 1/2/4/8 = 0.00915101854732292 0.002156157828776206 0.0005623763192376674 0.00014811303941436593, symplectic 8 = 0.005688351339106973
+
+anysim.PPO clipped updates agree with FP64 finite differences through terminations and timeouts (depth 0, Direct) native
+  pass cases=1
+maximum absolute PPO parameter error after two epochs = 2.6852037459668132e-6
+
+anysim.each color has disjoint dynamic endpoints (depth 0, Direct) native
+  pass cases=8
+anysim.inclined plane matches frictionless sliding, Coulomb slip and static support (depth 0, Direct) native
+  pass cases=1
+mu=0.0 expected=4.4729195 measured=4.4729323
+mu=0.11 expected=2.3715525 measured=2.3715339
+mu=0.9 expected=0.0 measured=1.8413871e-8
+
+ok listed=0 picked=67 executed=67 passed=67 failed=0 skipped=0 refused=0
+blood test --ubsan --engine native --timeout 120 --show-output
+query-v2 test scope=workspace sanitizer=ubsan
+anysim.3D powered two-link mechanism converges toward the independent planar solution (depth 0, Direct) native
+  pass cases=1
+peak angular errors in radians, split 1/2/4/8 = 0.00915101854732292 0.002156157828776206 0.0005623763192376674 0.00014811303941436593, symplectic 8 = 0.005688351339106973
+
+anysim.PPO clipped updates agree with FP64 finite differences through terminations and timeouts (depth 0, Direct) native
+  pass cases=1
+maximum absolute PPO parameter error after two epochs = 2.6852037459668132e-6
+
+anysim.each color has disjoint dynamic endpoints (depth 0, Direct) native
+  pass cases=8
+anysim.inclined plane matches frictionless sliding, Coulomb slip and static support (depth 0, Direct) native
+  pass cases=1
+mu=0.0 expected=4.4729195 measured=4.4729323
+mu=0.11 expected=2.3715525 measured=2.3715339
+mu=0.9 expected=0.0 measured=1.8413871e-8
+
+ok listed=0 picked=67 executed=67 passed=67 failed=0 skipped=0 refused=0

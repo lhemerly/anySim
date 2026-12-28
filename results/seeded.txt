@@ -1,0 +1,8 @@
+blood test tests/model_tests.blood --seeds 31
+query-v2 test scope=declarations
+anysim.each color has disjoint dynamic endpoints (depth 0, Direct) native
+  pass cases=31
+skipped anysim.joints collision masks and controls compile together: not a seeded test
+skipped anysim.named scenes reload without changing the simulation model: not a seeded test
+skipped anysim.typed scene with nested defaults and tagged geometry: not a seeded test
+ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=3 refused=0

@@ -1,0 +1,386 @@
+{
+  "bodies": [
+    {
+      "shape": {
+        "type": "plane"
+      },
+      "position": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      },
+      "mass": 0.0,
+      "friction": 0.8,
+      "group": 1,
+      "mask": 2
+    },
+    {
+      "shape": {
+        "type": "box",
+        "half": {
+          "x": 0.31,
+          "y": 0.16,
+          "z": 0.07
+        }
+      },
+      "position": {
+        "x": 0,
+        "y": 0,
+        "z": 0.59
+      },
+      "mass": 3.2,
+      "friction": 0.8,
+      "group": 2,
+      "mask": 1
+    },
+    {
+      "shape": {
+        "type": "capsule",
+        "radius": 0.045,
+        "half_length": 0.12
+      },
+      "position": {
+        "x": -0.24,
+        "y": -0.2,
+        "z": 0.455
+      },
+      "mass": 0.42,
+      "friction": 0.8,
+      "group": 2,
+      "mask": 1
+    },
+    {
+      "shape": {
+        "type": "capsule",
+        "radius": 0.045,
+        "half_length": 0.12
+      },
+      "position": {
+        "x": -0.24,
+        "y": -0.2,
+        "z": 0.185
+      },
+      "mass": 0.42,
+      "friction": 0.8,
+      "group": 2,
+      "mask": 1
+    },
+    {
+      "shape": {
+        "type": "capsule",
+        "radius": 0.045,
+        "half_length": 0.12
+      },
+      "position": {
+        "x": -0.24,
+        "y": 0.2,
+        "z": 0.455
+      },
+      "mass": 0.42,
+      "friction": 0.8,
+      "group": 2,
+      "mask": 1
+    },
+    {
+      "shape": {
+        "type": "capsule",
+        "radius": 0.045,
+        "half_length": 0.12
+      },
+      "position": {
+        "x": -0.24,
+        "y": 0.2,
+        "z": 0.185
+      },
+      "mass": 0.42,
+      "friction": 0.8,
+      "group": 2,
+      "mask": 1
+    },
+    {
+      "shape": {
+        "type": "capsule",
+        "radius": 0.045,
+        "half_length": 0.12
+      },
+      "position": {
+        "x": 0.24,
+        "y": -0.2,
+        "z": 0.455
+      },
+      "mass": 0.42,
+      "friction": 0.8,
+      "group": 2,
+      "mask": 1
+    },
+    {
+      "shape": {
+        "type": "capsule",
+        "radius": 0.045,
+        "half_length": 0.12
+      },
+      "position": {
+        "x": 0.24,
+        "y": -0.2,
+        "z": 0.185
+      },
+      "mass": 0.42,
+      "friction": 0.8,
+      "group": 2,
+      "mask": 1
+    },
+    {
+      "shape": {
+        "type": "capsule",
+        "radius": 0.045,
+        "half_length": 0.12
+      },
+      "position": {
+        "x": 0.24,
+        "y": 0.2,
+        "z": 0.455
+      },
+      "mass": 0.42,
+      "friction": 0.8,
+      "group": 2,
+      "mask": 1
+    },
+    {
+      "shape": {
+        "type": "capsule",
+        "radius": 0.045,
+        "half_length": 0.12
+      },
+      "position": {
+        "x": 0.24,
+        "y": 0.2,
+        "z": 0.185
+      },
+      "mass": 0.42,
+      "friction": 0.8,
+      "group": 2,
+      "mask": 1
+    }
+  ],
+  "joints": [
+    {
+      "kind": "hinge",
+      "a": 1,
+      "b": 2,
+      "anchor_a": {
+        "x": -0.24,
+        "y": -0.2,
+        "z": 1.1102230246251565e-16
+      },
+      "anchor_b": {
+        "x": 0,
+        "y": 0,
+        "z": 0.135
+      },
+      "axis": {
+        "x": 0,
+        "y": 1,
+        "z": 0
+      },
+      "lower": -0.85,
+      "upper": 0.85,
+      "motor": "effort",
+      "channel": 0,
+      "effort": 8.0
+    },
+    {
+      "kind": "hinge",
+      "a": 2,
+      "b": 3,
+      "anchor_a": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": -0.135
+      },
+      "anchor_b": {
+        "x": 0,
+        "y": 0,
+        "z": 0.135
+      },
+      "axis": {
+        "x": 0,
+        "y": 1,
+        "z": 0
+      },
+      "lower": -1.2,
+      "upper": 0.35,
+      "motor": "effort",
+      "channel": 1,
+      "effort": 8.0
+    },
+    {
+      "kind": "hinge",
+      "a": 1,
+      "b": 4,
+      "anchor_a": {
+        "x": -0.24,
+        "y": 0.2,
+        "z": 1.1102230246251565e-16
+      },
+      "anchor_b": {
+        "x": 0,
+        "y": 0,
+        "z": 0.135
+      },
+      "axis": {
+        "x": 0,
+        "y": 1,
+        "z": 0
+      },
+      "lower": -0.85,
+      "upper": 0.85,
+      "motor": "effort",
+      "channel": 2,
+      "effort": 8.0
+    },
+    {
+      "kind": "hinge",
+      "a": 4,
+      "b": 5,
+      "anchor_a": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": -0.135
+      },
+      "anchor_b": {
+        "x": 0,
+        "y": 0,
+        "z": 0.135
+      },
+      "axis": {
+        "x": 0,
+        "y": 1,
+        "z": 0
+      },
+      "lower": -1.2,
+      "upper": 0.35,
+      "motor": "effort",
+      "channel": 3,
+      "effort": 8.0
+    },
+    {
+      "kind": "hinge",
+      "a": 1,
+      "b": 6,
+      "anchor_a": {
+        "x": 0.24,
+        "y": -0.2,
+        "z": 1.1102230246251565e-16
+      },
+      "anchor_b": {
+        "x": 0,
+        "y": 0,
+        "z": 0.135
+      },
+      "axis": {
+        "x": 0,
+        "y": 1,
+        "z": 0
+      },
+      "lower": -0.85,
+      "upper": 0.85,
+      "motor": "effort",
+      "channel": 4,
+      "effort": 8.0
+    },
+    {
+      "kind": "hinge",
+      "a": 6,
+      "b": 7,
+      "anchor_a": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": -0.135
+      },
+      "anchor_b": {
+        "x": 0,
+        "y": 0,
+        "z": 0.135
+      },
+      "axis": {
+        "x": 0,
+        "y": 1,
+        "z": 0
+      },
+      "lower": -1.2,
+      "upper": 0.35,
+      "motor": "effort",
+      "channel": 5,
+      "effort": 8.0
+    },
+    {
+      "kind": "hinge",
+      "a": 1,
+      "b": 8,
+      "anchor_a": {
+        "x": 0.24,
+        "y": 0.2,
+        "z": 1.1102230246251565e-16
+      },
+      "anchor_b": {
+        "x": 0,
+        "y": 0,
+        "z": 0.135
+      },
+      "axis": {
+        "x": 0,
+        "y": 1,
+        "z": 0
+      },
+      "lower": -0.85,
+      "upper": 0.85,
+      "motor": "effort",
+      "channel": 6,
+      "effort": 8.0
+    },
+    {
+      "kind": "hinge",
+      "a": 8,
+      "b": 9,
+      "anchor_a": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": -0.135
+      },
+      "anchor_b": {
+        "x": 0,
+        "y": 0,
+        "z": 0.135
+      },
+      "axis": {
+        "x": 0,
+        "y": 1,
+        "z": 0
+      },
+      "lower": -1.2,
+      "upper": 0.35,
+      "motor": "effort",
+      "channel": 7,
+      "effort": 8.0
+    }
+  ],
+  "gravity": {
+    "x": 0,
+    "y": 0,
+    "z": -9.81
+  },
+  "objective": {
+    "task": "free",
+    "horizon": 0
+  },
+  "solver": {
+    "dt": 0.016666666666666666,
+    "substeps": 4,
+    "iterations": 8,
+    "integrator": "symplectic",
+    "margin": 0.0,
+    "slop": 0.0,
+    "warm_start": 0.0,
+    "ccd_events": 0
+  }
+}

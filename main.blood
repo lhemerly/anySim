@@ -1,0 +1,394 @@
+namespace anysim
+
+priv fn usage() -> str {
+    """
+    anySim  |  Blood + Vulkan
+    anysim device
+    anysim scene NAME
+    anysim run   [NAME|FILE.json] [--worlds N] [--steps N] [--control random|hold] [--policy FILE]
+    anysim bench [NAME|FILE.json] [--worlds N] [--steps N] [--samples N] [--replays N]
+    anysim tune  [NAME|FILE.json] [--worlds N] [--steps N] [--samples N] [--replays N]
+    anysim train [NAME|FILE.json] [--generations N] [--policies N] [--top N] [--save FILE]
+    anysim ppo   [NAME|FILE.json] [--updates N] [--steps N] [--epochs N] [--save FILE]
+    anysim eval NAME --policy FILE [--worlds PAIRS] [--steps N] [--seed N]
+    anysim plan NAME [--worlds PARENTS] [--candidates N] [--lookahead N] [--steps N]
+    anysim replay NAME --trace FILE [--seed N]
+    anysim render [NAME|FILE.json] --save FILE.png [--views N] [--columns N] [--channel rgb|depth|labels]
+    Camera: --width N --height N --spp N --camera FILE.json
+    Run/bench: --mode device|record|upload|host  --control hold|random|inline  --policy FILE
+    Custom rigid environment: --env FILE.json [--control inline]
+    Custom controller: --controller FILE.spv [--channels N]
+    Save transitions with run --mode record --save FILE
+    Search: --sigma FLOAT --rate FLOAT --worlds N --steps N --hidden N
+    PPO: --sigma FLOAT --rate FLOAT --value-rate FLOAT --gamma FLOAT --lambda FLOAT --clip FLOAT
+    Integration: --integrator auto|midpoint|symplectic|rk4
+    Queue work estimate per submission: --work-limit N
+    Use --compact to omit persistent observation and wrench tensors in GPU-only rollouts
+    Options: --seed N --substeps N --iterations N --warm-start FLOAT --ccd N --group N --fusion N --device TEXT --kernels DIR
+    Scenes: cartpole  pendulum  reacher  drop  tower  push  hover  balance  swingup  walker  rack
+
+    """
+}
+
+priv struct Options {
+    command: str
+    name: str
+    config: Config
+    control: str
+    steps: u32
+    benchmark: Benchmark
+    substeps: u32 = 0
+    iterations: u32 = 0
+    ccd: Option<u32> = .None
+    integrator: Option<Integrator> = .None
+    warm_start: Option<f32> = .None
+    save: str = ""
+    policy: str = ""
+    trace: str = ""
+    controller: str = ""
+    environment: str = ""
+    search: Search = Search {}
+    ppo: PPO = PPO {}
+    shooting: Shooting = Shooting {}
+    camera_file: str = ""
+    channel: str = "rgb"
+    columns: u32 = 0
+    spp: u32 = 0
+}
+
+priv fn decimal(value: str) -> f32 fails { anysim.vk.Error } {
+    let x = std.num.parse_f64(value) ?? std.f64.NAN
+    anysim.vk.ensure(std.f64.is_finite(x) && x > 0.0 && x <= 10.0, "expected a positive scale up to 10")?
+    x.to_f32()
+}
+
+priv fn number(value: str) -> u32 fails { anysim.vk.Error } {
+    let n = std.num.parse_u64(value) ?? std.u64.MAX
+    anysim.vk.ensure(n <= 4294967295, "expected a nonnegative 32-bit integer, got $value")?
+    n.to_u32()
+}
+
+priv fn count(value: str) -> u32 fails { anysim.vk.Error } {
+    let x = number(value)?
+    anysim.vk.ensure(x > 0, "expected a positive count")?
+    x
+}
+
+priv fn parse(args: Vec<str>) -> Options needs { std.sys.Env } fails { anysim.vk.Error } {
+    let command = args.get_cloned(0) ?? "help"
+    let bench = command == "bench" || command == "tune"
+    let training = command == "train"
+    let ppo = command == "ppo"
+    let evaluate = command == "eval"
+    let render = command == "render"
+    let cfg = Config {
+        worlds: if bench || training || evaluate { 4096 } else if ppo { 1024 } else if render { 4 } else { 32 },
+        policies: if training { 128 } else { 1 },
+        autoreset: !training,
+        device: std.sys.Env.var("ANYSIM_DEVICE") ?? "",
+        kernel_dir: std.sys.Env.var("ANYSIM_KERNELS") ?? "build"
+    }
+    if render { cfg.sensor = Sensor { width: 480, height: 360 } }
+    let o = Options {
+        command: command.clone(), config: cfg, name: "cartpole", steps: if bench || ppo { 32 } else if training || evaluate { 500 } else if render { 30 } else { 120 },
+        benchmark: Benchmark { samples: if bench { 7 } else { 0 } }, control: ""
+    }
+    let i: u64 = 1
+    if i < args.len() && !args[i].starts_with("--") {
+        o.name = args[i].clone()
+        i += 1
+    }
+    while i < args.len() {
+        let flag = args[i].clone()
+        if flag == "--compact" {
+            o.config.compact = true
+            i += 1
+            continue
+        }
+        anysim.vk.ensure(i + 1 < args.len(), "missing value for $flag")?
+        let value = args[i + 1].clone()
+        if command == "replay" && (flag == "--worlds" || flag == "--steps") {
+            fail anysim.vk.Error { message: "replay takes worlds and steps from the trace header" }
+        }
+        if flag == "--replays" || flag == "--samples" {
+            anysim.vk.ensure(bench, "$flag requires bench or tune")?
+        }
+        if flag == "--candidates" || flag == "--lookahead" {
+            anysim.vk.ensure(command == "plan", "$flag requires plan")?
+        }
+        if flag == "--top" || flag == "--policies" || flag == "--generations" || flag == "--hidden" {
+            anysim.vk.ensure(training, "$flag requires train")?
+        }
+        if flag == "--sigma" || flag == "--rate" {
+            anysim.vk.ensure(training || ppo, "$flag requires train or ppo")?
+        }
+        if flag == "--updates" || flag == "--epochs" || flag == "--value-rate" || flag == "--gamma" || flag == "--lambda" || flag == "--clip" {
+            anysim.vk.ensure(ppo, "$flag requires ppo")?
+        }
+        if flag == "--mode" || flag == "--policy" || flag == "--control" || flag == "--controller" || flag == "--channels" {
+            anysim.vk.ensure(bench || command == "run" || (render && flag != "--mode") ||
+                (evaluate && flag == "--policy"), "$flag is unavailable for $command")?
+        }
+        if flag == "--width" || flag == "--height" || flag == "--camera" || flag == "--channel" ||
+            flag == "--columns" || flag == "--views" || flag == "--spp" {
+            anysim.vk.ensure(render, "$flag requires render")?
+        }
+        match flag {
+            "--worlds" => { o.config.worlds = number(value)? }
+            "--seed" => { o.config.seed = number(value)? }
+            "--steps" => { o.steps = if render { number(value)? } else { count(value)? } }
+            "--group" => { o.config.group_size = count(value)? }
+            "--fusion" => { o.config.fusion = count(value)? }
+            "--work-limit" => { o.config.work_limit = count(value)? }
+            "--device" => { o.config.device = value.clone() }
+            "--kernels" => { o.config.kernel_dir = value.clone() }
+            "--env" => { o.environment = value.clone() }
+            "--substeps" => { o.substeps = count(value)? }
+            "--iterations" => { o.iterations = count(value)? }
+            "--ccd" => { o.ccd = .Some(number(value)?) }
+            "--integrator" => {
+                o.integrator = .Some(match value {
+                    "auto" => .Auto
+                    "symplectic" => .Symplectic
+                    "midpoint" => .Midpoint
+                    "rk4" => .Rk4
+                    _ => fail anysim.vk.Error { message: "unknown integrator" }
+                })
+            }
+            "--warm-start" => { o.warm_start = .Some((std.num.parse_f64(value) ?? std.f64.NAN).to_f32()) }
+            "--control" => { o.control = value.clone() }
+            "--samples" => { o.benchmark.samples = count(value)? }
+            "--replays" => { o.benchmark.replays = count(value)? }
+            "--mode" => {
+                o.benchmark.mode = match value {
+                    "device" => .Device
+                    "host" => .Host
+                    "upload" => .Upload
+                    "record" => .Record
+                    _ => fail anysim.vk.Error { message: "expected mode device, record, upload or host" }
+                }
+            }
+            "--generations" => { o.search.generations = number(value)? }
+            "--updates" => { o.ppo.updates = count(value)? }
+            "--epochs" => { o.ppo.epochs = count(value)? }
+            "--gamma" => { o.ppo.gamma = (std.num.parse_f64(value) ?? std.f64.NAN).to_f32() }
+            "--lambda" => { o.ppo.gae_lambda = (std.num.parse_f64(value) ?? std.f64.NAN).to_f32() }
+            "--value-rate" => { o.ppo.value_rate = decimal(value)? }
+            "--clip" => { o.ppo.clip = decimal(value)? }
+            "--candidates" => { o.shooting.candidates = count(value)? }
+            "--lookahead" => { o.shooting.lookahead = count(value)? }
+            "--policies" => { o.config.policies = number(value)? }
+            "--hidden" => { o.config.hidden = number(value)? }
+            "--top" => { o.search.top = number(value)? }
+            "--rate" => {
+                if ppo { o.ppo.rate = decimal(value)? } else { o.search.learning_rate = decimal(value)? }
+            }
+            "--sigma" => {
+                if ppo { o.ppo.sigma = decimal(value)? } else { o.search.sigma = decimal(value)? }
+            }
+            "--save" => { o.save = value.clone() }
+            "--policy" => { o.policy = value.clone() }
+            "--trace" => {
+                anysim.vk.ensure(command == "replay", "--trace requires replay")?
+                o.trace = value.clone()
+            }
+            "--controller" => { o.controller = value.clone() }
+            "--channels" => { o.config.controller_channels = count(value)? }
+            "--camera" => { o.camera_file = value.clone() }
+            "--width" => { o.config.sensor.width = count(value)? }
+            "--height" => { o.config.sensor.height = count(value)? }
+            "--views" => { o.config.sensor.views = count(value)? }
+            "--columns" => { o.columns = count(value)? }
+            "--spp" => { o.spp = count(value)? }
+            "--channel" => { o.channel = value.clone() }
+            _ => fail anysim.vk.Error { message: "unknown flag $flag" }
+        }
+        i += 2
+    }
+    if !o.controller.is_empty() {
+        anysim.vk.ensure(o.control.is_empty(), "specify only one controller")?
+        o.control = "shader"
+    }
+    if !o.policy.is_empty() {
+        anysim.vk.ensure(o.control.is_empty(), "use only one of --control and --policy")?
+        o.control = "policy"
+    }
+    if o.control.is_empty() {
+        o.control = if o.benchmark.mode is .Upload | .Host { "hold" } else { "random" }
+    }
+    if o.benchmark.mode == Mode.Record { o.config.trace_steps = o.steps; o.config.sequence_steps = 1 }
+    anysim.vk.ensure(o.save.is_empty() || training || ppo || render || (command == "run" && o.benchmark.mode == Mode.Record),
+        "--save requires train, ppo, render or run --mode record")?
+    if render {
+        anysim.vk.ensure(!o.save.is_empty(), "use --save FILE.png to specify the preview path")?
+        if o.config.sensor.views == 0 { o.config.sensor.views = o.config.worlds }
+        if o.columns == 0 {
+            o.columns = std.f64.ceil(std.f64.sqrt(o.config.sensor.views.to_f64())).to_u32()
+        }
+    }
+    o.search.steps = o.steps
+    o.search.seed = o.config.seed
+    o.ppo.steps = o.steps
+    o.shooting.steps = o.steps
+    o.shooting.seed = o.config.seed
+    o
+}
+
+pub fn load_scene(name: str) -> Scene needs { std.sys.Fs } fails { anysim.vk.Error } {
+    if !name.ends_with(".json") { return scene_named(name)? }
+    let bytes = std.sys.Fs.read(name) catch {
+        std.sys.IoError { .. } => fail anysim.vk.Error { message: "cannot read $name" }
+    }
+    std.json.decode_bytes<Scene>(bytes) catch {
+        e => fail anysim.vk.Error { message: e.format_in(bytes) }
+    }
+}
+
+pub fn load_policy(path: str) -> Policy needs { std.sys.Fs } fails { anysim.vk.Error } {
+    anysim.vk.ensure(!path.is_empty(), "specify --policy FILE")?
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { .. } => fail anysim.vk.Error { message: "cannot read policy $path" }
+    }
+    std.json.decode_bytes<Policy>(bytes) catch {
+        e => fail anysim.vk.Error { message: e.format_in(bytes) }
+    }
+}
+
+pub fn load_environment(path: str) -> Environment needs { std.sys.Fs } fails { anysim.vk.Error } {
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { .. } => fail anysim.vk.Error { message: "cannot read environment $path" }
+    }
+    std.json.decode_bytes<Environment>(bytes) catch {
+        e => fail anysim.vk.Error { message: e.format_in(bytes) }
+    }
+}
+
+priv fn execute(o: Options) -> str needs { anysim.vk.Api, std.sys.Fs, std.Unsafe } fails { anysim.vk.Error } {
+    if o.command == "help" || o.command == "--help" || o.command == "-h" { return usage() }
+    if o.command == "device" { return std.json.encode(anysim.vk.probe(o.config.device)?) }
+    let s = load_scene(o.name)?
+    if o.substeps > 0 { s.solver.substeps = o.substeps }
+    if o.iterations > 0 { s.solver.iterations = o.iterations }
+    s.solver.ccd_events = o.ccd ?? s.solver.ccd_events
+    s.solver.integrator = o.integrator ?? s.solver.integrator
+    s.solver.warm_start = o.warm_start ?? s.solver.warm_start
+    if o.command == "scene" {
+        let _ = compile(s, o.config)?
+        return std.json.encode(s)
+    }
+    if o.command == "eval" {
+        return std.json.encode(compare(s, o.config, load_policy(o.policy)?, o.steps)?)
+    }
+    if o.command == "plan" {
+        return std.json.encode(predict(s,o.config,o.shooting)?)
+    }
+    if o.command == "replay" {
+        anysim.vk.ensure(!o.trace.is_empty(), "specify --trace FILE")?
+        return std.json.encode(replay(o.trace, s, o.config)?)
+    }
+    if o.command == "ppo" {
+        let result = fit_ppo(s,o.config,o.ppo)?
+        save_policy(o.save,result.policy)?
+        return std.json.encode(result)
+    }
+    if o.command == "train" {
+        let result = learn(s,o.config,o.search)?
+        save_policy(o.save,result.policy)?
+        return std.json.encode(result)
+    }
+    anysim.vk.ensure(o.command == "run" || o.command == "bench" || o.command == "tune" || o.command == "render", "unknown command, use --help")?
+    let control: Control = match o.control {
+        "random" => .Random
+        "hold" => .Hold
+        "inline" => .Inline
+        "policy" if !o.policy.is_empty() => .Policy
+        "shader" if !o.controller.is_empty() => .Shader
+        _ => fail anysim.vk.Error { message: "expected control random, hold or inline" }
+    }
+    let policy: Option<Policy> = if o.policy.is_empty() { .None } else { .Some(load_policy(o.policy)?) }
+    let setup = o.config.clone()
+    if policy is .Some(net) { setup.hidden = net.hidden }
+    let r = Rollout { control, steps: o.steps, seed: o.config.seed, record: o.benchmark.mode == Mode.Record }
+    if o.command == "tune" {
+        return std.json.encode(tune(s, setup, r, o.benchmark, policy, o.controller)?)
+    }
+    let b = Batch.open(s, setup)?
+    defer b.close()
+    if !o.controller.is_empty() { b.set_controller(anysim.vk.Kernel.load(o.controller)?)? }
+    if policy is .Some(net) { b.install(net)? }
+    if o.command == "render" { return render_preview(mut b, o, r)? }
+    let timing = measure(mut b, r, o.benchmark)?
+    let staging_bytes = b.staging_bytes()
+    let result = b.diagnostics()?
+    anysim.vk.ensure(result.faulted_worlds_since_reset == 0, "numerical fault during simulation")?
+    if !o.save.is_empty() { b.save_trace(o.save)? }
+    std.json.encode(Report {
+        scene: o.name.clone(), control: o.control.clone(), seed: o.config.seed, dt: s.solver.dt, steps: o.steps,
+        adapter: b.adapter(), layout: b.plan(), device_bytes: b.device_bytes(), staging_bytes, timing, last_rollout: result,
+        summary_steps: if o.benchmark.mode is .Host | .Upload { 1 } else { o.steps }
+    })
+}
+
+priv fn save_policy(path: str, policy: Policy) needs { std.sys.Fs } fails { anysim.vk.Error } {
+    if !path.is_empty() {
+        std.sys.write_text(path, std.json.encode(policy)) catch {
+            std.sys.IoError { .. } => fail anysim.vk.Error { message: "cannot save policy" }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, anysim.vk.Api, std.Unsafe } {
+        try {
+            let o = parse(std.os.args())?
+            if !o.environment.is_empty() { o.config.environment = .Some(load_environment(o.environment)?) }
+            let message = execute(o)?
+            std.sys.Stdio.write_out(message)?
+            std.sys.Stdio.write_out("\n")?
+            0
+        } catch {
+            anysim.vk.Error { message } => {
+                std.sys.Stdio.eprintln("anySim: $message")
+                1
+            }
+            std.sys.IoError { .. } => 1
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct Preview {
+    path: str
+    camera: Camera
+    sensor: Sensor
+    camera_ns: u64
+    diagnostics: Diagnostics
+}
+
+priv fn render_preview(mut b: Batch, o: Options, r: Rollout) -> str
+    needs { anysim.vk.Api, std.sys.Fs, std.Unsafe } fails { anysim.vk.Error } {
+    let c = Camera.preset(o.name)
+    c.samples = 4
+    if !o.camera_file.is_empty() {
+        let bytes = std.sys.Fs.read(o.camera_file) catch {
+            std.sys.IoError { .. } => fail anysim.vk.Error { message: "cannot read camera file" }
+        }
+        c = std.json.decode_bytes<Camera>(bytes) catch {
+            e => fail anysim.vk.Error { message: e.format_in(bytes) }
+        }
+    }
+    if o.spp != 0 { c.samples = o.spp }
+    let which: Field = match o.channel {
+        "rgb" => .RGB
+        "depth" => .Depth
+        "labels" => .Labels
+        _ => fail anysim.vk.Error { message: "expected channel rgb, depth or labels" }
+    }
+    if r.steps > 0 { b.rollout(r)? }
+    let diagnostics = b.diagnostics()?
+    anysim.vk.ensure(diagnostics.numerical_faults == 0, "numerical fault while simulating preview")?
+    b.capture(c)?
+    let camera_ns = b.gpu_ns()
+    b.save_png(o.save, which, o.columns)?
+    std.json.encode(Preview { path: o.save.clone(), camera: c, sensor: b.plan().sensor, camera_ns, diagnostics })
+}

@@ -1,0 +1,116 @@
+namespace anysim
+
+@derive(std.Json)
+pub struct Trial {
+    pub group_size: u32
+    pub worlds_per_group: u32
+    pub fusion: u32
+    pub exact: bool
+    pub timing: Timing
+}
+
+@derive(std.Json)
+pub struct Tuning {
+    pub adapter: anysim.vk.Adapter
+    pub seed: u32
+    pub worlds: u32
+    pub steps: u32
+    pub group_size: u32
+    pub fusion: u32
+    pub speedup: f64
+    pub best_wall_steps_per_s: f64
+    pub trials: Vec<Trial>
+}
+
+priv fn same_bits(a: [f32], b: [f32]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].to_bits() != b[i].to_bits() { return false }
+    }
+    true
+}
+
+/// Measure group size and time fusion at a fixed amount of work. The
+/// first trial is the default schedule. A trial is eligible only when
+/// its final physics state, per-world totals and episode records match
+/// the baseline bit for bit, including integer bits in the episode tensor.
+pub fn tune(scene: Scene, cfg: Config, r: Rollout, benchmark: Benchmark, policy: Option<Policy>, controller: str)
+    -> Tuning needs { anysim.vk.Api, std.Unsafe, std.sys.Fs } fails { anysim.vk.Error } {
+    anysim.vk.ensure(benchmark.samples > 0, "tuning requires timed samples")?
+    // Every candidate has the same tensor layout. Reuse the arena across
+    // trials to avoid comparing placement changes from repeated allocations.
+    let batch = Batch.open(scene,cfg)?
+    defer batch.close()
+    let base = batch.plan()
+    let adapter = batch.adapter()
+    let code = simulation_code(base,cfg.kernel_dir)?
+    if !controller.is_empty() { batch.set_controller(anysim.vk.Kernel.load(controller)?)? }
+    check_request(base, r)?
+    let groups: Vec<u32> = [base.group_size]
+    let fixed = r.control == Control.Shader || (benchmark.mode is .Host | .Upload)
+    let counts: Vec<u32> = [if fixed { 1 } else { std.num.min(base.fusion,r.steps) }]
+    if cfg.group_size == 0 {
+        let options: Vec<u32> = [32,64,128,256]
+        for g in options {
+            if !groups.contains(g) && g >= workers(base) {
+                groups.push(g)
+            }
+        }
+    }
+    if !fixed && cfg.fusion == 0 {
+        let options: Vec<u32> = [1,8,32,256]
+        for f in options {
+            let count = std.num.min(f,r.steps)
+            if !counts.contains(count) { counts.push(count) }
+        }
+    }
+    let state: Vec<f32> = []
+    let sums: Vec<f32> = []
+    let episode: Vec<f32> = []
+    let best: f64 = 0.0
+    let best_group = base.group_size
+    let best_fusion = counts[0]
+    let trials: Vec<Trial> = []
+    let settings = benchmark
+    for group in groups {
+        for fusion in counts {
+            let setup = Config { group_size: group, fusion, ..cfg.clone() }
+            let model = compile(scene,setup)?
+            let p = model.plan
+            if (try check_launch(p,adapter)).is_err() { continue }
+            if batch.shape.group_size != group {
+                batch.simulation = batch.engine.replace(.Some(batch.simulation),code,specialization(p))?
+            }
+            batch.cached = .None
+            batch.shape = p.clone()
+            if !trials.is_empty() { init_storage(mut batch.engine,model,batch.simulation,cfg.seed)? }
+            if policy is .Some(net) { batch.install(net)? }
+            let timing = measure(mut batch,r,settings)?
+            // Use the same number of state-advancing replays for all trials.
+            settings.replays = timing.replay_count
+            let x = batch.read(.State)?
+            let t = batch.read(.Totals)?
+            let e = batch.read(.Episode)?
+            let faults = batch.read(.Faults)?
+            for flag in faults { anysim.vk.ensure(flag == 0.0, "numerical fault during tuning")? }
+            let exact = true
+            if trials.is_empty() {
+                for value in x { anysim.vk.ensure(std.f32.is_finite(value), "non-finite baseline state")? }
+                for w in 0..cfg.worlds.to_u64() { anysim.vk.ensure(t[4*w+3] == 0.0, "numerical fault in baseline")? }
+                state = x
+                sums = t
+                episode = e
+            } else { exact = same_bits(state,x) && same_bits(sums,t) && same_bits(episode,e) }
+            if exact && timing.median_wall_steps_per_s > best {
+                best = timing.median_wall_steps_per_s
+                best_group = group
+                best_fusion = fusion
+            }
+            trials.push(Trial { group_size: group, worlds_per_group: p.worlds_per_group, fusion, timing, exact })
+        }
+    }
+    Tuning {
+        adapter, seed: r.seed, worlds: cfg.worlds, steps: r.steps, group_size: best_group, fusion: best_fusion,
+        speedup: best/trials[0].timing.median_wall_steps_per_s, best_wall_steps_per_s: best, trials
+    }
+}

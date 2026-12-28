@@ -1,0 +1,162 @@
+namespace anysim.vk
+
+// Span lengths and offsets in this module's public API are 32-bit words.
+// Only the driver-facing layer converts to byte addresses.
+@derive(Copy)
+pub struct Span {
+    pub start: u64
+    pub words: u64
+}
+
+pub fn Span.sub(s: Span, first: u64, count: u64) -> Span
+    requires first <= s.words && count <= s.words - first {
+    Span { start: s.start + first, words: count }
+}
+
+priv fn memory_index(d: Driver, req: Requirements, staging: bool) -> u32 fails { Error } {
+    // HOST_VISIBLE | HOST_COHERENT or DEVICE_LOCAL. Prefer cached host RAM
+    // for readback, and unmapped VRAM for all long-lived simulation buffers.
+    let want: u32 = if staging { 6 } else { 1 }
+    let fallback: u32 = 32
+    for i in 0..word(d.memory, 0).to_u64() {
+        if (req.types & (1 << i.to_u32())) == 0 { continue }
+        let flags = word(d.memory, 4 + 8 * i)
+        let heap = word(d.memory, 8 + 8 * i).to_u64()
+        if (flags & want) != want || req.size > d.memory[33 + 2 * heap] { continue }
+        fallback = i.to_u32()
+        if (staging && (flags & 8) != 0) || (!staging && (flags & 2) == 0) { break }
+    }
+    ensure(fallback != 32, "no compatible Vulkan memory type for this batch")?
+    fallback
+}
+
+priv fn allocate(d: Driver, bytes: u64, staging: bool) -> Buffer needs { Api } fails { Error } {
+    let flags: u32 = if staging { 3 } else { 35 }
+    let b = Buffer { bytes }
+    let dev = d.device
+    check(Api.buffer(dev, BufferInfo { size: bytes, usage: flags }, 0, mut b.handle), "CreateBuffer")?
+    errdefer drop_buffer(dev, b)
+    let req = Requirements {}
+    Api.requirements(dev, b.handle, mut req)
+    let index = memory_index(d, req, staging)?
+    check(Api.allocate(dev, MemoryInfo { size: req.size, index }, 0, mut b.memory), "AllocateMemory")?
+    check(Api.bind(dev, b.handle, b.memory, 0), "BindBufferMemory")?
+    if staging {
+        check(Api.map(dev, b.memory, 0, bytes, 0, mut b.mapped), "MapMemory")?
+    }
+    b
+}
+
+priv fn bindings(mut d: Driver, sections: [Span]) needs { Api } fails { Error } {
+    let dev = d.device
+    let n = sections.len().to_u32()
+    let defs: Vec<u64> = []
+    defer keep(defs)
+    for i in 0..sections.len() {
+        // VkDescriptorSetLayoutBinding { i, STORAGE_BUFFER, 1, COMPUTE, NULL }
+        defs.push(pair(i.to_u32(), 7))
+        defs.push(pair(1, 32))
+        defs.push(0)
+    }
+    check(Api.bindings(dev, BindingsInfo { count: n, bindings: Api.words(defs) }, 0, mut d.bindings), "CreateDescriptorSetLayout")?
+    let sizes: Vec<u64> = [pair(7, n)]
+    defer keep(sizes)
+    check(Api.descriptor_pool(dev, SetPoolInfo { sizes: Api.words(sizes) }, 0, mut d.set_pool), "CreateDescriptorPool")?
+    let sets: Vec<u64> = [d.bindings]
+    defer keep(sets)
+    let layouts = Api.words(sets)
+    check(Api.allocate_set(dev, SetInfo { pool: d.set_pool, layouts }, mut d.descriptor), "AllocateDescriptorSets")?
+    for i in 0..sections.len() {
+        let s = sections[i]
+        let descriptor: Vec<u64> = [d.gpu.handle, 4 * s.start, 4 * s.words]
+        defer keep(descriptor)
+        let info = SetWrite { dst: d.descriptor, binding: i.to_u32(), buffer: Api.words(descriptor) }
+        Api.update(dev, 1, info, 0, 0)
+    }
+    // VkPushConstantRange { COMPUTE, offset 0, 128 bytes }
+    let ranges: Vec<u64> = [32, 128]
+    defer keep(ranges)
+    check(Api.layout(dev, LayoutInfo { layouts, push_ranges: Api.words(ranges) }, 0, mut d.layout), "CreatePipelineLayout")?
+}
+
+pub linear struct Engine {
+    priv d: Driver
+    priv sections: Vec<Span>
+    priv fence_list: Vec<u64>
+    priv cmd_list: Vec<u64>
+    priv current: u64 = 0
+    priv work: u64 = 0
+    priv set_list: Vec<u64>
+    priv timing: bool = false
+    priv recorded: bool = false
+    priv busy: bool = false
+    priv last_ns: u64 = 0
+}
+
+pub fn Engine.open(filter: str, lengths: [u64]) -> Engine needs { Api } fails { Error } {
+    ensure(lengths.len() > 0 && lengths.len() <= 4, "expected one to four storage buffers")?
+    let d = Driver {}
+    errdefer dispose(d)
+    connect(mut d, filter)?
+    let sections: Vec<Span> = []
+    let total: u64 = 0
+    let align = d.adapter.alignment / 4
+    for size in lengths {
+        let words = std.num.max(size, 4)
+        ensure(words <= d.adapter.max_range / 4, "storage range exceeds maxStorageBufferRange, reduce worlds or trace length")?
+        total = ((total + align - 1) / align) * align
+        sections.push(Span { start: total, words })
+        total += words
+    }
+    ensure(total <= 1073741823, "device arena exceeds 4 GiB, reduce worlds or trace length")?
+    d.gpu = allocate(d, total * 4, false)?
+    d.host = allocate(d, 4096, true)?
+    bindings(mut d, sections)?
+    let fence_list: Vec<u64> = [d.fence]
+    let cmd_list: Vec<u64> = [d.cmd]
+    let set_list: Vec<u64> = [d.descriptor]
+    Engine { d, sections, fence_list, cmd_list, set_list }
+}
+
+pub fn Engine.close(move e: Engine) needs { Api } {
+    let Engine { d, .. } = move e
+    dispose(d)
+}
+
+pub fn Engine.adapter(e: Engine) -> Adapter { e.d.adapter.clone() }
+pub fn Engine.bytes(e: Engine) -> u64 { e.d.gpu.bytes }
+pub fn Engine.staging_bytes(e: Engine) -> u64 { e.d.host.bytes }
+pub fn Engine.span(e: Engine, binding: u64) -> Span { e.sections[binding] }
+pub fn Engine.gpu_ns(e: Engine) -> u64 { e.last_ns }
+
+priv fn check_span(e: Engine, s: Span) fails { Error } {
+    let n = e.d.gpu.bytes / 4
+    ensure(s.start <= n && s.words <= n - s.start, "transfer outside device arena")?
+}
+
+pub fn Engine.reserve(mut e: Engine, words: u64) needs { Api } fails { Error } {
+    ensure(!e.busy, "wait for the active submission before changing staging storage")?
+    ensure(words <= e.d.gpu.bytes / 4, "staging request exceeds arena")?
+    if words * 4 > e.d.host.bytes {
+        let next = allocate(e.d, words * 4, true)?
+        drop_buffer(e.d.device, e.d.host)
+        e.d.host = next
+        e.recorded = false
+    }
+}
+
+// Only these two functions dereference pointers returned by Vulkan. The
+// mapping belongs to Engine. Fence completion orders all host and device use.
+pub fn Engine.put(mut e: Engine, first: u64, values: [f32]) needs { std.Unsafe } fails { Error } {
+    let n = e.d.host.bytes / 4
+    ensure(!e.busy && first <= n && values.len() <= n - first, "staging write outside available memory")?
+    let p = std.ffi.MutPtr.from_raw<f32>(e.d.host.mapped)
+    for i in 0..values.len() { p.write_at(first + i, values[i]) }
+}
+
+pub fn Engine.get(e: Engine, first: u64, mut values: [f32]) needs { std.Unsafe } fails { Error } {
+    let n = e.d.host.bytes / 4
+    ensure(!e.busy && first <= n && values.len() <= n - first, "staging read outside available memory")?
+    let p = std.ffi.Ptr.from_raw<f32>(e.d.host.mapped)
+    for i in 0..values.len() { values[i] = p.read_at(first + i) }
+}

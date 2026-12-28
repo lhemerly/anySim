@@ -1,0 +1,59 @@
+namespace anysim
+
+test "low iteration five-box stack holds for 30 seconds with cached support" {
+    provide { anysim.vk.Api, std.Unsafe, std.sys.Host } {
+        let s = tower()
+        s.solver = Solver { substeps: 2, iterations: 3, warm_start: 1.0 }
+        let b = Batch.open(s, Config { worlds: 7, fusion: 16 })?
+        defer b.close()
+        assert b.plan().cache_stride == 9
+        b.rollout(Rollout { steps: 1800 })?
+        let x = b.read(.State)?
+        let force = b.read(.Contacts)?
+        for w in 0..7 {
+            let off = 80*7+4*w
+            assert near(x[off], 0.0, 0.001)
+            assert near(x[off+1], 0.0, 0.001)
+            assert near(x[off+2], 1.8, 0.002)
+            assert near(x[off+7*8+2], 0.0, 0.001)
+            assert near(force[20*7+4*w+2], 9.81, 0.01)
+        }
+    }
+}
+
+test "warm impulses stay local across masked resets, episode boundaries and replay" {
+    provide { anysim.vk.Api, std.Unsafe, std.sys.Host } {
+        let s = push()
+        s.solver.warm_start = 0.9
+        s.objective.horizon = 11
+        let cfg = Config { worlds: 3, seed: 1001 }
+        let b = Batch.open(s, cfg)?
+        defer b.close()
+        let req = Rollout { steps: 32, control: .Random }
+        b.rollout(req)?
+        let after = b.read(.State)?
+        let cache = b.read(.ContactCache)?
+        b.reset_mask([0.0, 1.0, 0.0], .None)?
+        let reset = b.read(.ContactCache)?
+        let sum: f32 = 0.0
+        for i in 0..cache.len() {
+            if (i/4)%3 == 1 {
+                assert reset[i] == 0.0
+                sum += std.f32.abs(cache[i])
+            } else { assert cache[i] == reset[i] }
+        }
+        assert sum > 0.0
+        b.reset(1001)?
+        b.rollout(req)?
+        assert after == b.read(.State)?
+        assert cache == b.read(.ContactCache)?
+        b.write(.State, after)?
+        for value in b.read(.ContactCache)? { assert value == 0.0 }
+
+        let alt = Batch.open(s, Config { fusion: 1, ..cfg })?
+        defer alt.close()
+        alt.rollout(req)?
+        assert after == alt.read(.State)?
+        assert cache == alt.read(.ContactCache)?
+    }
+}

@@ -1,0 +1,71 @@
+namespace controller
+
+// This program is a separate Blood package. All it needs is a path
+// dependency on anySim, the Vulkan loader and the compiled kernels.
+@derive(Copy, std.Json)
+pub struct Statistics {
+    pub transitions: u64 = 0
+    pub early_exits: u64 = 0
+    pub time_limits: u64 = 0
+    pub mean_end_angle: f64 = 0.0
+}
+
+pub fn experiment() -> Statistics needs { std.sys.Fs, anysim.vk.Api, std.Unsafe } fails { anysim.vk.Error } {
+    let pairs: u64 = 128
+    let n = 2*pairs
+    let config = anysim.Config { worlds: n.to_u32(), snapshots: true, autoreset: false }
+    let batch = anysim.Batch.open(anysim.cartpole(), config)?
+    defer batch.close()
+    // Pair each free cart with a second copy for the feedback experiment.
+    // The same operation can fork after any number of steps.
+    let parents = [(i%pairs).to_u32() for i in 0..n]
+    batch.checkpoint()?
+    batch.branch(parents,.None)?
+    let frame = anysim.Frame.new(batch.plan())
+    let actions = Vec.filled<f32>(n, 0.0)
+    let reset = Vec.filled<f32>(n, 0.0)
+    batch.read_into(.Observation, mut frame.observation)?
+    let stats = Statistics {}
+    for _step in 0..500 {
+        // Let the first half coast, and apply state feedback to the rest.
+        for w in pairs..n {
+            let x = frame.observation[w]
+            let speed = frame.observation[n+w]
+            let angle = frame.observation[2*n+w]
+            let rate = frame.observation[3*n+w]
+            actions[w] = std.f32.tanh(0.35*x+1.25*speed+4.6*angle+2.0*rate)
+        }
+        batch.step_into(actions, mut frame)?
+        let restart = false
+        for w in 0..n {
+            if frame.reward(w) == 1.0 { stats.transitions += 1 }
+            reset[w] = 0.0
+            if frame.done(w) {
+                if frame.terminated(w) { stats.early_exits += 1 }
+                if frame.truncated(w) { stats.time_limits += 1 }
+                stats.mean_end_angle += std.f32.abs(frame.next_value(w, 2)).to_f64()
+                reset[w] = 1.0
+                restart = true
+            }
+        }
+        if restart {
+            batch.reset_mask(reset, .None)?
+            batch.read_into(.Observation, mut frame.observation)?
+        }
+    }
+    stats.mean_end_angle /= std.num.max(1, stats.early_exits+stats.time_limits).to_f64()
+    stats
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, anysim.vk.Api, std.Unsafe } {
+        let metrics = experiment() catch {
+            anysim.vk.Error { message } => {
+                std.sys.Stdio.eprintln(message)
+                return 1
+            }
+        }
+        std.sys.Stdio.write_out("${std.json.encode(metrics)}\n") catch { std.sys.IoError { .. } => return 1 }
+        0
+    }
+}

@@ -1,0 +1,98 @@
+namespace anysim
+
+priv fn snapshot_offset(p: Plan) -> u64 { p.elements(.Trace) + 3*p.sensor.pixels() }
+
+/// Device words reserved for the checkpoint. Inputs such as future
+/// actions and policies stay independent of the restored environment.
+pub fn Plan.snapshot_words(p: Plan) -> u64 {
+    if !p.snapshots { return 0 }
+    let last = field(p,.ContactCache)
+    last.first+last.size+2*p.elements(.Observation)+p.elements(.Faults)+p.elements(.ControllerMemory)
+}
+
+priv fn install_snapshot(mut e: anysim.vk.Engine, p: Plan, dir: str) -> Option<u64>
+    needs { anysim.vk.Api, std.sys.Fs } fails { anysim.vk.Error } {
+    if !p.snapshots { return .None }
+    let kernel = anysim.vk.Kernel.load(std.path.join(dir,"snapshot.spv"))?
+    .Some(e.compile(kernel,[])?)
+}
+
+priv fn snapshot_pass(mut b: Batch, mode: u32, parents: u32, seed: Option<u32>)
+    needs { anysim.vk.Api } fails { anysim.vk.Error } {
+    let p = b.shape
+    let n = p.snapshot_words().to_u32()
+    let state = b.engine.span(1).words.to_u32()
+    let stream = if seed.is_some() { field(p,.Episode).first.to_u32() } else { state }
+    let push: [u32;13] = [
+        p.worlds,mode,state,n,2*p.elements(.Observation).to_u32(),field(p,.Faults).first.to_u32(),
+        field(p,.ControllerMemory).first.to_u32(),snapshot_offset(p).to_u32(),
+        field(p,.Mask).first.to_u32(),parents,seed ?? 0,stream,0
+    ]
+    // A gather may be as large as the state itself. Charge one complete
+    // submission for a 16 MiB tile and proportionally less for small worlds.
+    let budget = p.work_limit.to_u64()
+    let slice = std.num.clamp(p.work_limit,128,4194304)
+    let first: u32 = 0
+    while first<n {
+        let count = std.num.min(n-first,slice)
+        push[3] = first+count
+        push[12] = first
+        b.engine.charge(1+(count.to_u64()*budget-1)/slice.to_u64(),budget)?
+        b.engine.dispatch(b.snapshot_kernel ?? std.u64.MAX,1+(count-1)/128,push)?
+        first+=count
+    }
+}
+
+priv fn change_worlds(mut b: Batch, mode: u32, parents: u32, seed: Option<u32>)
+    needs { anysim.vk.Api } fails { anysim.vk.Error } {
+    anysim.vk.ensure(b.snapshot_kernel.is_some(),"enable Config.snapshots first")?
+    anysim.vk.ensure(mode == 0 || b.checkpointed,"save a checkpoint first")?
+    b.cached = .None
+    b.engine.begin()?
+    b.engine.start_timer()
+    snapshot_pass(mut b,mode,parents,seed)?
+    b.engine.stop_timer()
+    b.engine.run()?
+}
+
+/// Save the current dynamics, episode records, observations and controller
+/// memory. Replaces the one resident checkpoint for this batch.
+pub fn Batch.checkpoint(mut b: Batch) needs { anysim.vk.Api } fails { anysim.vk.Error } {
+    b.checkpointed = false
+    change_worlds(mut b,0,1,.None)?
+    b.checkpointed = true
+}
+
+pub fn Batch.restore(mut b: Batch) needs { anysim.vk.Api } fails { anysim.vk.Error } {
+    change_worlds(mut b,1,1,.None)?
+}
+
+/// Start world i from saved world i % parents. Pass a seed for independent
+/// future randomness or None for paired counterfactuals.
+pub fn Batch.replicate(mut b: Batch, parents: u32, seed: Option<u32>) needs { anysim.vk.Api } fails { anysim.vk.Error } {
+    anysim.vk.ensure(parents > 0 && parents <= b.shape.worlds,"invalid number of checkpoint parents")?
+    change_worlds(mut b,3,parents,seed)?
+}
+
+/// An explicit source index per destination. Only this mapping crosses
+/// the host boundary. The saved worlds themselves never leave the GPU.
+pub fn Batch.branch(mut b: Batch, parents: [u32], seed: Option<u32>) needs { anysim.vk.Api, std.Unsafe } fails { anysim.vk.Error } {
+    anysim.vk.ensure(b.checkpointed,"save a checkpoint first")?
+    let p = b.shape
+    anysim.vk.ensure(parents.len() == p.worlds.to_u64(),"need a parent for each world")?
+    let mapping = Vec.with_capacity<f32>(parents.len())
+    for j in parents {
+        anysim.vk.ensure(j < p.worlds,"invalid checkpoint parent")?
+        mapping.push(j.to_f32())
+    }
+    let dest = tensor(b.engine,p,.Mask)
+    b.cached = .None
+    b.engine.reserve(dest.words)?
+    b.engine.put(0,mapping)?
+    b.engine.begin()?
+    b.engine.copy_in(0,dest)?
+    b.engine.start_timer()
+    snapshot_pass(mut b,2,1,seed)?
+    b.engine.stop_timer()
+    b.engine.run()?
+}

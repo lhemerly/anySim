@@ -1,0 +1,133 @@
+namespace anysim
+
+test "trace export streams the last recorded prefix, including a short final chunk" {
+    provide { std.sys.Host, std.Unsafe, anysim.vk.Api } {
+        let b = Batch.open(cartpole(), Config { worlds: 4097, trace_steps: 20 })?
+        defer b.close()
+        let path = "build/test-trace-${std.perf.now_ns()}.bin"
+        assert (try b.save_trace(path)).is_err()
+        b.rollout(Rollout { control: .Random, steps: 20, record: true })?
+        b.rollout(Rollout { control: .Random, steps: 17, record: true })?
+        b.save_trace(path)?
+        assert b.staging_bytes() <= 4194304
+        let file = std.sys.Fs.read(path)?
+        std.sys.Fs.remove(path)?
+        let count: u64 = 17*17*4097
+        assert file.len() == 32+4*count
+        assert std.text.from_utf8_slice(file[0..8])? == "ASIMTR01"
+        assert std.bytes.load_u32_le(file,8) == 17
+        assert std.bytes.load_u32_le(file,12) == 4097
+        assert std.bytes.load_u32_le(file,16) == 4
+        assert std.bytes.load_u32_le(file,20) == 1
+        assert std.bytes.load_u32_le(file,24) == 17
+        let tape = b.read(.Trace)?
+        for i in 0..count {
+            assert tape[i].to_bits() == std.bytes.load_u32_le(file,32+4*i)
+        }
+    }
+}
+
+test "PNG preview tiles indexes correctly and roundtrips through zlib" {
+    provide { std.sys.Host, std.Unsafe, anysim.vk.Api } {
+        let cfg = Config { worlds: 2, sensor: Sensor { width: 15, height: 11, views: 2 } }
+        let b = Batch.open(reacher(), cfg)?
+        defer b.close()
+        let path = "build/test-rgb-${std.perf.now_ns()}.png"
+        b.capture(Camera.preset("reacher"))?
+        b.save_png(path, .RGB, 2)?
+        let file = std.sys.Fs.read(path)?
+        std.sys.Fs.remove(path)?
+        assert std.bytes.load_u32_be(file,16) == 32
+        assert std.bytes.load_u32_be(file,20) == 11
+        assert std.hash.crc32(file[12..29]) == std.bytes.load_u32_be(file,29)
+        let end = 41+std.bytes.load_u32_be(file,33).to_u64()
+        assert std.hash.crc32(file[37..end]) == std.bytes.load_u32_be(file,end)
+        let data = std.compress.deflate.inflate_zlib(file[41..end],std.compress.deflate.Options.default())?
+        let rgb = b.read(.RGB)?
+        assert data.len() == 11*(32*3+1)
+        for y in 0..11 {
+            assert data[97*y] == 0
+            for x in 0..15 {
+                for i in 0..2 {
+                    let j = 97*y+1+3*(x+i*17)
+                    let color = rgb[(i*11+y)*15+x].to_u32()
+                    assert data[j] == color.to_u8() && data[j+1] == (color>>8).to_u8() && data[j+2] == (color>>16).to_u8()
+                }
+            }
+        }
+    }
+}
+
+test "disk replay checks policy actions, seeds, dimensions and file content" {
+    provide { std.sys.Host, std.Unsafe, anysim.vk.Api } {
+        let s = walker()
+        let cfg = Config { worlds: 7, trace_steps: 56, seed: 431 }
+        let b = Batch.open(s,cfg)?
+        defer b.close()
+        let path = "build/replay-${std.perf.now_ns()}.bin"
+        b.set_controller(anysim.vk.Kernel.load("build/feedback.spv")?)?
+        b.rollout(Rollout { steps: 48, control: .Shader, record: true })?
+        b.save_trace(path)?
+        let setup = Config { seed: 431, fusion: 1 }
+        let report = replay(path,s,setup)?
+        assert report.checked_values == 48*7*b.plan().transition()
+        assert (try replay(path,s,Config { seed: 432 })).is_err()
+        assert (try replay(path,push(),setup)).is_err()
+        let file = std.sys.Fs.read(path)?
+        file[32] = file[32]^1
+        std.sys.Fs.write_atomic(path,file)?
+        assert (try replay(path,s,setup)).is_err()
+        std.sys.Fs.write_atomic(path,file[0..33])?
+        assert (try replay(path,s,setup)).is_err()
+        std.sys.Fs.remove(path)?
+    }
+}
+
+test "manual traces mark stopped worlds with zeros and survive disk replay" {
+    provide { std.sys.Host, std.Unsafe, anysim.vk.Api } {
+        let names: Vec<str> = ["cartpole","push"]
+        for name in names {
+            let s = scene_named(name)?
+            s.objective.horizon = 5
+            let cfg = Config { worlds: 29, trace_steps: 14, sequence_steps: 1, autoreset: false, fusion: 3 }
+            let b = Batch.open(s,cfg)?
+            defer b.close()
+            let p = b.plan()
+            assert p.elements(.Action) == 29*p.actions.to_u64()
+            let request = Rollout { steps: 14, control: .Random, record: true }
+            b.rollout(request)?
+            let tape = b.read(.Trace)?
+            let stride = p.transition()
+            for w in 0..29 {
+                assert tape[p.trace_at(4,stride-4,w)] == 5.0
+                assert tape[p.trace_at(4,stride-6,w)] == 1.0
+            }
+            for i in (5*stride*29)..tape.len() { assert tape[i] == 0.0 }
+            let path = "build/padding-${std.perf.now_ns()}.bin"
+            b.save_trace(path)?
+            let report = replay(path,s,Config {})?
+            std.sys.Fs.remove(path)?
+            assert report.checked_values == tape.len()
+            b.rollout(request)?
+            assert b.read(.Trace)?.all(|x| x==0.0)
+        }
+    }
+}
+
+test "long action sequences need no transition storage" {
+    provide { std.sys.Host, std.Unsafe, anysim.vk.Api } {
+        let cfg = Config { worlds: 29, sequence_steps: 75 }
+        let b = Batch.open(cartpole(),cfg)?
+        defer b.close()
+        let p = b.plan()
+        assert p.elements(.Trace)==0 && p.elements(.Action)==75*29
+        let commands = [std.f32.sin(i.to_f32()) for i in 0..(75*29)]
+        b.write(.Action,commands)?
+        b.rollout(Rollout { control: .Sequence, steps: 75 })?
+        let expected = b.read(.State)?
+        b.reset(cfg.seed)?
+        for t in 0..75 { b.step(commands[t*29..(t+1)*29])? }
+        assert b.read(.State)? == expected
+        assert (try b.rollout(Rollout { control: .Sequence, steps: 76 })).is_err()
+    }
+}

@@ -1,0 +1,130 @@
+namespace anysim
+
+priv fn stream_trace(mut b: Batch, out: std.sys.AtomicFile)
+    needs { anysim.vk.Api, std.Unsafe, std.sys.Fs } fails { anysim.vk.Error, std.sys.IoError } {
+    let p = b.plan()
+    let steps = b.trace_length
+    anysim.vk.ensure(steps > 0, "no recorded transitions")?
+    let total = p.trace_at(steps.to_u64()-1,p.transition()-1,p.worlds.to_u64()-1)+1
+    // At most 4 MiB per staging window, independent of the rollout length.
+    let capacity = std.num.min(total, 1048576)
+    let chunk = Vec.filled<f32>(capacity, 0.0)
+    let bytes = std.bytes.Bytes.with_capacity(32+4*capacity)
+    bytes.push_str("ASIMTR01")
+    bytes.push_u32_le(steps)
+    bytes.push_u32_le(p.worlds)
+    bytes.push_u32_le(p.observations)
+    bytes.push_u32_le(p.actions)
+    bytes.push_u32_le(p.transition().to_u32())
+    bytes.push_u32_le(if p.autoreset { p.kernel } else { p.kernel | 2147483648 })
+    let source = tensor(b.engine, p, .Trace)
+    let first: u64 = 0
+    b.cached = .None
+    while first < total {
+        let size = std.num.min(capacity,total-first)
+        b.engine.read_into(source.sub(first,size), mut chunk[0..size])?
+        for i in 0..size { bytes.push_u32_le(chunk[i].to_bits()) }
+        out.write_all(bytes)?
+        bytes.clear()
+        first += size
+    }
+}
+
+/// Save the latest recorded prefix, not the full reserved capacity.
+/// Binary trace, little endian. A 32-byte header contains "ASIMTR01" and
+/// six u32 values (steps, worlds, observations, actions, stride, system).
+/// System bit 31 means manual reset. An elapsed time of zero marks padding.
+/// Raw float32 samples follow in [time, channel, world] order.
+pub fn Batch.save_trace(mut b: Batch, path: str) needs { anysim.vk.Api, std.Unsafe, std.sys.Fs } fails { anysim.vk.Error } {
+    let out = std.sys.AtomicFile.create(path,384) catch {
+        std.sys.IoError { .. } => fail anysim.vk.Error { message: "cannot open trace at $path" }
+    }
+    stream_trace(mut b,out) catch {
+        anysim.vk.Error { message } => {
+            out.abort()
+            fail anysim.vk.Error { message }
+        }
+        std.sys.IoError { .. } => {
+            out.abort()
+            fail anysim.vk.Error { message: "cannot write trace to $path" }
+        }
+    }
+    out.commit() catch {
+        std.sys.IoError { .. } => fail anysim.vk.Error { message: "cannot finish trace at $path" }
+    }
+}
+
+@derive(Copy, std.Json)
+pub struct Replay {
+    pub worlds: u32
+    pub steps: u32
+    pub seed: u32
+    pub checked_values: u64
+    pub device_ns: u64
+}
+
+priv fn replay_file(fd: std.os.Fd, scene: Scene, cfg: Config) -> Replay
+    needs { std.sys.Fs, anysim.vk.Api, std.Unsafe } fails { anysim.vk.Error, std.sys.IoError } {
+    let header = std.sys.Fs.read_exact_at(fd,0,32)?
+    let magic = std.bytes.of_str("ASIMTR01")
+    for i in 0..8 { anysim.vk.ensure(header[i] == magic[i], "invalid trace header")? }
+    let steps = std.bytes.load_u32_le(header,8)
+    let worlds = std.bytes.load_u32_le(header,12)
+    let system = std.bytes.load_u32_le(header,28)
+    let setup = Config { trace_steps: steps, sequence_steps: steps, worlds, autoreset: system < 2147483648, ..cfg.clone() }
+    let p = compile(scene,setup)?.plan
+    anysim.vk.ensure(steps > 0 && std.bytes.load_u32_le(header,16) == p.observations &&
+        std.bytes.load_u32_le(header,20) == p.actions && std.bytes.load_u32_le(header,24).to_u64() == p.transition() &&
+        (system & 2147483647) == p.kernel, "trace does not match scene")?
+    let total = p.elements(.Trace)
+    anysim.vk.ensure(std.sys.Fs.stat_fd(fd)?.len == 32+4*total, "invalid trace length")?
+    let b = Batch.open(scene,setup)?
+    defer b.close()
+    let n = worlds.to_u64()
+    let action_count = n*p.actions.to_u64()
+    if action_count > 0 {
+        let input = Vec.with_capacity<f32>(p.elements(.Action))
+        for time in 0..steps.to_u64() {
+            let at = p.trace_at(time,p.observations.to_u64(),0)
+            let raw = std.sys.Fs.read_exact_at(fd,32+4*at,4*action_count)?
+            for j in 0..action_count { input.push(std.f32.from_bits(std.bytes.load_u32_le(raw,4*j))) }
+        }
+        b.write(.Action,input)?
+    }
+    b.rollout(Rollout { control: .Sequence, steps, record: true })?
+    let device_ns = b.gpu_ns()
+    let capacity = std.num.min(total,1048576)
+    let chunk = Vec.filled<f32>(capacity,0.0)
+    let source = tensor(b.engine,p,.Trace)
+    let first: u64 = 0
+    while first < total {
+        let count = std.num.min(capacity,total-first)
+        b.engine.read_into(source.sub(first,count),mut chunk[0..count])?
+        let expected = std.sys.Fs.read_exact_at(fd,32+4*first,4*count)?
+        for j in 0..count {
+            if chunk[j].to_bits() != std.bytes.load_u32_le(expected,j*4) {
+                let index = first+j
+                let time = index/(p.transition()*n)
+                let channel = (index/n)%p.transition()
+                let world = index%n
+                fail anysim.vk.Error { message: "trace mismatch at step $time, channel $channel, world $world" }
+            }
+        }
+        first += count
+    }
+    Replay { worlds, steps, seed: cfg.seed, checked_values: total, device_ns }
+}
+
+/// Recreate an initial-seed rollout using its actual actions and check
+/// every saved component bit for bit on the current device.
+pub fn replay(path: str, scene: Scene, cfg: Config)
+    -> Replay needs { std.sys.Fs, anysim.vk.Api, std.Unsafe } fails { anysim.vk.Error } {
+    let fd = std.sys.Fs.open(path,.Read) catch {
+        std.sys.IoError { .. } => fail anysim.vk.Error { message: "cannot open trace $path" }
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    replay_file(fd,scene,cfg) catch {
+        std.sys.IoError { .. } => fail anysim.vk.Error { message: "cannot read trace $path" }
+        _ => ?
+    }
+}

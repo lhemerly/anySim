@@ -1,0 +1,49 @@
+namespace anysim
+
+test "reject invalid layouts before launching" {
+    let scene = walker()
+    assert (try compile(scene, Config { group_size: 10 })).is_err()
+    assert (try compile(scene, Config { hidden: 129 })).is_err()
+    assert (try compile(scene, Config { worlds: 2, sensor: Sensor { width: 32, height: 32, views: 3 } })).is_err()
+    assert (try compile(scene, Config { sensor: Sensor { width: 1024, views: 1 } })).is_err()
+    assert (try compile(scene, Config { worlds: 4194305 })).is_err()
+    scene.solver.warm_start = 1.1
+    assert (try compile(scene, Config {})).is_err()
+    scene.solver = Solver { integrator: .Midpoint, ccd_events: 1 }
+    assert (try compile(scene, Config {})).is_err()
+    scene.solver = Solver { integrator: .Rk4 }
+    assert (try compile(scene, Config {})).is_err()
+    scene.solver = Solver {}
+    scene.bodies[1].mass = std.f32.NAN
+    assert (try compile(scene, Config {})).is_err()
+}
+
+test "oversized storage and bad host writes leave the engine usable" {
+    provide { std.sys.Host, std.Unsafe, anysim.vk.Api } {
+        let s = push()
+        try {
+            let large = Batch.open(s, Config { worlds: 65536, trace_steps: 65536 })?
+            large.close()
+            assert false
+        } catch {
+            anysim.vk.Error { message } => { assert message.contains("storage range") }
+        }
+        let b = Batch.open(s, Config { worlds: 2 })?
+        defer b.close()
+        let old = b.read(.State)?
+        let input = old.clone()
+        // The first body's quaternion starts at vec4 slot 1 in a 2-world layout.
+        input[8+3] = 0.0
+        assert (try b.write(.State, input)).is_err()
+        assert (try b.step([std.f32.NAN,0.0,0.0,0.0])).is_err()
+        assert (try b.reset_mask([0.0,2.0], .None)).is_err()
+        let wrong = Frame.new(compile(cartpole(),Config {})?.plan)
+        assert (try b.step_into([0.0,0.0,0.0,0.0], mut wrong)).is_err()
+        assert b.read(.State)? == old
+        b.start(Rollout { steps: 3 })?
+        assert (try b.read(.Observation)).is_err()
+        b.wait()?
+        b.step([0.1,0.0,0.0,0.0])?
+        assert b.diagnostics()?.numerical_faults == 0
+    }
+}

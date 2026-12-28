@@ -1,0 +1,213 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "worlds.glsl"
+
+// Full-batch clipped PPO. Only operation 12 is a pre-step controller.
+// The other operations consume the rollout directly in the same arena.
+const uint SAMPLE=12u, START=17u, ADVANTAGE=18u, NORMALIZE=19u;
+const uint DERIVATIVE=20u, GRADIENT=21u, UPDATE=22u;
+const uint VALUE_SIZE=2u*OUTPUTS+1u, SIZE=PARAMS+VALUE_SIZE;
+const uint LAST=2u*OUTPUTS+INPUTS;
+shared vec4 partial[128];
+
+uint samples() { return run.n*run.duration; }
+uint blocks() { return (run.n+127u)/128u; }
+uint tiles() { return (samples()+1023u)/1024u; }
+// ControllerMemory planes hold latent actions, old log density, advantage,
+// return target, then derivatives w.r.t. each actor output and the critic.
+uint column(uint c) { return run.option0+c*samples(); }
+uint stats() { return column(2u*INPUTS+4u); }
+uint critic() { return stats()+4u*blocks(); }
+uint moments() { return critic()+VALUE_SIZE; }
+uint gradients() { return moments()+2u*SIZE; }
+uint stateAt(uint i) { return baseIndex(i%run.n,i/run.n); }
+float param(uint i) { return io[run.scores+i]; }
+
+vec4 sumGroup(vec4 x) {
+    uint lane=gl_LocalInvocationIndex;
+    partial[lane]=x;
+    barrier();
+    for (uint offset=64u;offset!=0u;offset>>=1u) {
+        if (lane<offset) partial[lane]+=partial[lane+offset];
+        barrier();
+    }
+    return partial[0];
+}
+
+// Fixed positive standard deviation in the latent space. Store the
+// pre-tanh draw even if the output rounded to exactly -1 or +1.
+void sampleAction(uint w) {
+    if (w>=run.n) return;
+    uint i=run.first*run.n+w;
+    Episode e=readEpisode(w);
+    uint key=scramble(run.seed^episodeSeed(e))+e.elapsed*0x31415927u;
+    float logp=0.0;
+    for (uint a=0u;a<INPUTS;++a) {
+        uint j=row(w,a);
+        float mean=io[j+OUTPUTS];
+        for (uint f=0u;f<OUTPUTS;++f) mean+=io[j+f]*io[slot(w,f)];
+        float u=max(1e-7,0.5+0.5*sampleNoise(key,2u*a));
+        float normal=sqrt(-2.0*log(u))*cos(PI*sampleNoise(key,2u*a+1u));
+        float value=mean+param(0u)*normal;
+        float z=(value-mean)/param(0u);
+        logp-=0.5*z*z;
+        io[column(a)+i]=value;
+        io[run.actions+slot(w,a)]=tanh(value);
+    }
+    io[column(INPUTS)+i]=logp;
+}
+
+// Bounded features and their squares for the value baseline. The actor
+// uses raw features so the resulting weights use the standard policy ABI.
+float featureAt(uint base,uint f) {
+    float x=history[base+f*run.n];
+    return x/(1.0+abs(x));
+}
+float valueAt(uint base) {
+    uint j=critic();
+    float v=io[j+2u*OUTPUTS];
+    for (uint f=0u;f<OUTPUTS;++f) {
+        float x=featureAt(base,f);
+        v+=x*(io[j+f]+x*io[j+OUTPUTS+f]);
+    }
+    return v;
+}
+
+void advantages(uint w,uint group) {
+    vec4 v=vec4(0);
+    if (w<run.n) {
+        float carry=0.0, next=0.0;
+        for (uint end=run.duration;end>0u;--end) {
+            uint t=end-1u;
+            uint j=baseIndex(w,t);
+            uint rec=j+LAST*run.n;
+            float reward=history[rec];
+            bool terminal=history[rec+run.n]!=0.0;
+            bool truncated=history[rec+2u*run.n]!=0.0;
+            // Timeouts bootstrap from the pre-reset successor. Neither
+            // boundary propagates an advantage from the following episode.
+            if (terminal) next=0.0;
+            else if (truncated || end==run.duration) next=valueAt(j+(OUTPUTS+INPUTS)*run.n);
+            float current=valueAt(j);
+            float delta=reward+param(3u)*next-current;
+            carry=delta+((terminal || truncated) ? 0.0 : param(3u)*param(4u)*carry);
+            uint i=t*run.n+w;
+            io[column(INPUTS+1u)+i]=carry;
+            io[column(INPUTS+2u)+i]=current+carry;
+            next=current;
+            v+=vec4(carry,carry*carry,reward,float(terminal || truncated));
+        }
+    }
+    vec4 s=sumGroup(v);
+    if (gl_LocalInvocationIndex==0u) {
+        for (uint k=0u;k<4u;++k) io[stats()+4u*group+k]=s[k];
+    }
+}
+
+void normalizeAdvantages() {
+    uint lane=gl_LocalInvocationIndex;
+    vec4 x=vec4(0);
+    for (uint b=lane;b<blocks();b+=128u) {
+        for (uint k=0u;k<4u;++k) x[k]+=io[stats()+4u*b+k];
+    }
+    vec4 avg=sumGroup(x)/float(samples());
+    if (lane==0u) {
+        io[run.scores+6u]=avg.x;
+        io[run.scores+7u]=inversesqrt(max(avg.y-avg.x*avg.x,1e-8));
+        io[run.scores+8u]=avg.z;
+        io[run.scores+9u]=avg.w;
+        io[run.scores+10u]+=1.0;
+        if (failed(avg)) io[run.scores+11u]=1.0;
+    }
+}
+
+void derivatives(uint i) {
+    if (i>=samples()) return;
+    uint base=stateAt(i);
+    float inv=1.0/param(0u);
+    float z[INPUTS];
+    float logp=0.0;
+    for (uint a=0u;a<INPUTS;++a) {
+        uint j=run.weights+a*(OUTPUTS+1u);
+        float mean=io[j+OUTPUTS];
+        for (uint f=0u;f<OUTPUTS;++f) mean+=io[j+f]*history[base+f*run.n];
+        z[a]=(io[column(a)+i]-mean)*inv;
+        logp-=0.5*z[a]*z[a];
+    }
+    // The change-of-variables Jacobian cancels for a fixed latent draw.
+    float ratio=exp(clamp(logp-io[column(INPUTS)+i],-20.0,20.0));
+    float adv=(io[column(INPUTS+1u)+i]-param(6u))*param(7u);
+    bool clipped=adv>0.0 ? ratio>1.0+param(5u) : ratio<1.0-param(5u);
+    float scale=clipped ? 0.0 : ratio*adv*inv;
+    for (uint a=0u;a<INPUTS;++a) io[column(INPUTS+3u+a)+i]=scale*z[a];
+    io[column(2u*INPUTS+3u)+i]=io[column(INPUTS+2u)+i]-valueAt(base);
+}
+
+// Contiguous sample planes make each pass over a parameter
+// contiguous. Two fixed reductions suffice without floating-point atomics.
+void gradient(uint group) {
+    uint j=group/tiles();
+    uint tile=group%tiles();
+    bool actor=j<PARAMS;
+    uint f=actor ? j%(OUTPUTS+1u) : j-PARAMS;
+    uint a=actor ? j/(OUTPUTS+1u) : INPUTS;
+    uint end=min((tile+1u)*1024u,samples());
+    float sum=0.0;
+    for (uint i=tile*1024u+gl_LocalInvocationIndex;i<end;i+=128u) {
+        float x=1.0;
+        if (actor && f<OUTPUTS) x=history[stateAt(i)+f*run.n];
+        if (!actor && f<2u*OUTPUTS) {
+            x=featureAt(stateAt(i),f%OUTPUTS);
+            if (f>=OUTPUTS) x*=x;
+        }
+        sum+=x*io[column(INPUTS+3u+a)+i];
+    }
+    float total=sumGroup(vec4(sum,0,0,0)).x;
+    if (gl_LocalInvocationIndex==0u) io[gradients()+group]=total;
+}
+
+void update(uint j) {
+    uint lane=gl_LocalInvocationIndex;
+    float sum=0.0;
+    for (uint t=lane;t<tiles();t+=128u) sum+=io[gradients()+j*tiles()+t];
+    float g=sumGroup(vec4(sum,0,0,0)).x/float(samples());
+    if (lane!=0u) return;
+    // Like the paired search, constrain the symmetric cart to an odd
+    // controller. Its value under reflected states is even.
+    if (SYSTEM==4u && (j==PARAMS-1u || (j>=PARAMS && j<PARAMS+OUTPUTS))) return;
+    float iteration=(param(10u)-1.0)*float(run.limit)+float(run.first+1u);
+    uint m=moments()+j;
+    float first=0.9*io[m]+0.1*g;
+    float second=0.999*io[m+SIZE]+0.001*g*g;
+    io[m]=first;
+    io[m+SIZE]=second;
+    float step=(first/(1.0-pow(0.9,iteration)))/(sqrt(second/(1.0-pow(0.999,iteration)))+1e-8);
+    if (j<PARAMS) io[run.weights+j]+=param(1u)*step;
+    else io[critic()+j-PARAMS]+=param(2u)*step;
+}
+
+void main() {
+    uint group=groupNumber();
+    if (run.operation>=ADVANTAGE) {
+        group+=run.seed;
+        if (group>=run.flags) return;
+    }
+    uint i=128u*group+gl_LocalInvocationIndex;
+    if (COMPACT || HIDDEN!=0u || run.policies!=1u ||
+        gradients()+SIZE*tiles()>run.option0+run.n*run.option1) return;
+    if (run.operation==START) {
+        if (i==0u) {
+            io[run.scores]=uintBitsToFloat(run.first);
+            io[run.scores+1u]=uintBitsToFloat(run.seed);
+            io[run.scores+2u]=uintBitsToFloat(run.flags);
+            io[run.scores+3u]=uintBitsToFloat(run.limit);
+            io[run.scores+4u]=uintBitsToFloat(run.substeps);
+            io[run.scores+5u]=uintBitsToFloat(run.iterations);
+        }
+    } else if (run.operation==SAMPLE) sampleAction(i);
+    else if (run.operation==ADVANTAGE && group<blocks()) advantages(i,group);
+    else if (run.operation==NORMALIZE) normalizeAdvantages();
+    else if (run.operation==DERIVATIVE) derivatives(i);
+    else if (run.operation==GRADIENT && group<SIZE*tiles()) gradient(group);
+    else if (run.operation==UPDATE && group<SIZE) update(group);
+}

@@ -1,0 +1,63 @@
+namespace anysim
+
+test "custom task checks its scene, observations and saved policy contract" {
+    provide { std.sys.Host, std.Unsafe, anysim.vk.Api } {
+        let env = load_environment("examples/pace/env.json")?
+        let s = walker()
+        let cfg = Config { worlds: 3, environment: .Some(env.clone()) }
+        assert (try compile(cartpole(),cfg)).is_err()
+        assert (try compile(push(),cfg)).is_err()
+        assert (try check_request(compile(s,Config {})?.plan,Rollout { control: .Inline })).is_err()
+        let b = Batch.open(s,cfg)?
+        defer b.close()
+        let p = b.plan()
+        assert p.observations == 26 && p.actions == 8 && p.environment == "pace.spv"
+        let policy = Policy { task: .Run, inputs: 26, outputs: 8, weights: Vec.filled<f32>(p.parameters(),0.0) }
+        assert (try b.install(policy)).is_err()
+        policy.environment = env.module.clone()
+        b.install(policy)?
+        b.rollout(Rollout { control: .Policy, steps: 24 })?
+        let x = b.read(.State)?
+        b.reset(42)?
+        b.rollout(Rollout { steps: 24 })?
+        assert x == b.read(.State)?
+        s.joints[7].motor = .Passive
+        assert (try compile(s,cfg)).is_err()
+    }
+}
+
+test "fused task matches a separate controller through randomized resets" {
+    provide { std.sys.Host, std.Unsafe, anysim.vk.Api } {
+        let s = walker()
+        s.objective.horizon = 111
+        s.noise.target = 0.14
+        let cfg = Config {
+            worlds: 37, trace_steps: 231, environment: .Some(load_environment("examples/pace/env.json")?)
+        }
+        let b = Batch.open(s,cfg)?
+        defer b.close()
+        let p = b.plan()
+        let fused = Rollout { control: .Inline, steps: 231, record: true }
+        b.rollout(fused)?
+        let x = b.read(.State)?
+        let t = b.read(.Trace)?
+        let totals = b.read(.Totals)?
+        let base = p.observations.to_u64()+p.actions.to_u64()
+        for w in 0..37 {
+            assert totals[4*w+1]==0.0 && totals[4*w+2]==2.0 && totals[4*w+3]==0.0
+            let speed = t[p.trace_at(0,9,w)]
+            assert speed>=0.66 && speed<=0.94 && speed != t[p.trace_at(111,9,w)]
+            assert t[p.trace_at(110,base+9,w)] == speed
+            assert t[p.trace_at(0,2,w)] == 1.0
+            assert t[p.trace_at(0,10,w)] == 0.0
+            let r = t[p.trace_at(0,base+26,w)]
+            assert r>0.18 && r<0.46
+        }
+        b.reset(cfg.seed)?
+        b.set_controller(anysim.vk.Kernel.load("build/feedback.spv")?)?
+        b.rollout(Rollout { control: .Shader, ..fused })?
+        assert same_bits(t,b.read(.Trace)?)
+        assert same_bits(x,b.read(.State)?)
+        assert same_bits(totals,b.read(.Totals)?)
+    }
+}

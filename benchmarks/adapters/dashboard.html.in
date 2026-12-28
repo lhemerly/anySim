@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>anySim · __MACHINE__</title>
+<style>
+:root{--ink:#132d38;--faint:#516674;--line:#dce3e4;--teal:#006954;--paper:#f4f6f5;--blue:#2349a4}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 system-ui,-apple-system,sans-serif}
+main{width:min(1210px,94%);margin:0 auto;padding:33px 0 42px}
+h1,h2,h3,p{margin:0}h1{font-weight:670;font-size:clamp(29px,3.2vw,46px);line-height:1.08;letter-spacing:-.045em;margin:13px 0}
+h2{font-size:20px;letter-spacing:-.025em}h3{font-size:17px}
+p,.muted{color:var(--faint)}small{font-size:12px;color:var(--faint)}
+a{color:var(--teal);text-underline-offset:3px}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding-bottom:15px;border-bottom:1px solid #c7d2d5}
+.brand{font-size:22px;font-weight:800;letter-spacing:-.06em}.brand i{color:var(--teal);font-style:normal}
+.tag,.eyebrow{font-weight:670;font-size:11px;letter-spacing:.11em;text-transform:uppercase}
+.tag{color:var(--teal);margin-left:12px}.eyebrow{color:var(--faint)}
+nav a{margin-left:18px;font-size:13px}
+.intro{padding:20px 0 22px}.intro p{font-size:16px;max-width:900px}
+.intro .head{gap:3px}.intro a{font-weight:600;font-size:14px;margin:8px 0}
+.head,.selects,.legend,.labels{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.head{justify-content:space-between}
+button,select{appearance:auto;background:white;color:var(--ink);border:1px solid #c6d2d4;border-radius:7px;padding:9px 13px;font:inherit;font-size:14px;font-weight:530;cursor:pointer}
+button:hover,select:hover{border-color:var(--teal)}button[aria-pressed=true]{background:var(--ink);color:white;border-color:var(--ink)}
+button:focus-visible,select:focus-visible{outline:3px solid #338de2;outline-offset:3px}
+select{padding:7px 10px}.selects{gap:6px}
+.card{border:1px solid var(--line);border-radius:12px;background:white;padding:21px 23px;min-width:0;box-shadow:0 1px 1px #18373105}
+.top{margin-top:16px;display:grid;gap:11px;grid-template-columns:1.2fr 1fr 1fr}
+.stat{min-width:0}.stat .num{font-size:clamp(23px,2.5vw,35px);line-height:1.28;letter-spacing:-.04em;font-weight:670;white-space:nowrap;font-variant-numeric:tabular-nums;margin-top:2px}
+.stat:first-child{background:#0a3a36;border-color:#0a3a36;color:#f5fffe}.stat:first-child small,.stat:first-child .eyebrow{color:#c3e6dc}
+#desc{margin-top:13px;min-height:24px}.charts{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}.chart{display:flex;flex-direction:column}
+.legend{gap:7px 17px;margin:14px 3px 0}.entry{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:13px;font-weight:600}
+.legend button{border:0;background:transparent;color:inherit;padding:1px;font-size:inherit}
+.legend button[aria-pressed=false]{opacity:.55;text-decoration:line-through}
+.legend button:hover{color:var(--teal)}
+.dot{height:10px;width:10px;border-radius:100%;display:inline-block;flex-shrink:0}
+svg{width:100%;display:block;overflow:visible;font-family:inherit}svg text{font-size:12px;fill:#445b68;font-variant-numeric:tabular-nums}
+.panel{margin:12px 0}.chartbox{margin:15px 0 5px;display:grid;align-items:center;flex:1}
+.overflow{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;white-space:nowrap;font-variant-numeric:tabular-nums}
+th,td{padding:11px 10px;text-align:right;border-bottom:1px solid #e2e9e8}
+td:first-child,th:first-child{text-align:left;padding-left:0}td:last-child,th:last-child{padding-right:0}
+th{font-size:12px;font-weight:590;color:var(--faint)}tr:last-child td{border:0}td.best{color:var(--teal);font-weight:700}
+.explain{display:grid;grid-template-columns:1fr 1fr;gap:22px;margin:24px 3px 10px}
+.explain p{font-size:14px;margin-top:5px}
+#warning{background:#f9e4ae;padding:12px;margin-top:15px}footer{font-size:12px;color:var(--faint);margin-top:19px;border-top:1px solid #c7d2d5;padding-top:14px}
+@media(max-width:850px){.charts{grid-template-columns:1fr}.top{grid-template-columns:1fr 1fr}.stat:first-child{grid-column:1/-1}.card{padding:15px}.explain{grid-template-columns:1fr}.chartbox{max-width:640px;width:100%;margin:auto}.tag{display:none}}
+@media(max-width:530px){body{font-size:14px}main{width:94%;padding-top:16px}.intro{padding:14px 0}.intro p{font-size:14px}.selects button{padding:7px 9px;font-size:13px}nav a{margin-left:9px}.top{gap:8px}.stat .num{font-size:23px}.stat .eyebrow{font-size:10px;letter-spacing:.04em}.stat small{display:block;font-size:11px}.card{padding:13px}.chartbox{margin-top:11px}h2{font-size:18px}svg text{font-size:14px}}
+.inspect-options,.scrub,.pose-readings{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.inspect-options{margin:14px 0}.inspect-options label{display:flex;align-items:center;gap:7px}
+.inspect-options label:before{content:'';width:21px;border-bottom:3px solid #007a5e}
+.inspect-options label+label:before{border-bottom:3px dashed #3557a7}
+.play-grid{display:grid;grid-template-columns:1.55fr 1fr;gap:18px;align-items:center}
+#viewBody{border-radius:8px;background:#f5f8f8;width:100%;height:280px;display:block}
+.scrub{margin:10px 0 4px;flex-wrap:nowrap}.scrub input{flex:1;min-width:40px;accent-color:#007a5e}
+.scrub output,.pose-readings strong,#bodyBars{font-variant-numeric:tabular-nums}
+.scrub output{font-size:13px;min-width:145px;text-align:right}
+#play{min-width:68px}.pose-readings{gap:10px 30px;margin-bottom:12px}.pose-readings strong{font-size:21px;display:block;line-height:1.2}
+#bodyBars>div{display:grid;grid-template-columns:110px 1fr 70px;gap:10px;align-items:center;font-size:12px;line-height:1.86}
+#bodyBars>div span:last-child{text-align:right}#bodyBars .track{background:#eaf1f1;border-radius:3px}
+#bodyBars .track i{display:block;background:#358e80;border-radius:3px;height:6px}
+@media(max-width:850px){.play-grid{grid-template-columns:1fr;gap:10px}#viewBody{height:230px}.scrub output{min-width:initial}}
+@media(max-width:930px){.overflow td:first-child,.overflow th:first-child{position:sticky;left:0;background:white;box-shadow:4px 0 5px -5px #789591}.overflow{padding-bottom:4px}.overflow:after{content:"Scroll across for more columns";display:block;width:max-content;position:sticky;left:0;color:var(--faint);font-size:11px}}
+</style>
+</head>
+<body>
+<main>
+<header><div><span class="brand">any<i>Sim</i></span><span class="tag">Benchmark lab</span></div>
+<nav><a href="REPORT.md">Report</a><a href="README.md">Method</a><a href="results/throughput.csv">CSV</a></nav></header>
+<div id="warning" hidden>Incomplete dataset. Missing measurements are excluded.</div>
+<section class="intro"><div class="head"><h1>__MACHINE__</h1><a id="otherGPU" href="__OTHER_PATH__">View __OTHER_GPU__ →</a></div>
+<p>One world-step advances a simulated world by 1/60 s, including four physics substeps. Compare anySim on Vulkan, native MuJoCo, __MUJOCO_GPU__ and Genesis on the same tasks.</p></section>
+<div class="head"><div id="cases" class="selects" aria-label="Scene"></div>
+<label class="labels">Worlds <select id="worlds" aria-label="Number of worlds"></select></label></div>
+<p id="desc"></p>
+<section id="stats" class="top" aria-live="polite"></section>
+<div id="legend" class="legend"></div>
+<p id="compilerNote" hidden><small>† Both quadruped cases use a fixed reduction order in JAX on ROCm. See the <a href="__NOTES__">separate stock MJX runs</a> for their replay variation.</small></p>
+<section class="charts">
+<div class="card chart"><div class="head"><h2 id="scaleTitle">Throughput</h2>
+<select id="view" aria-label="Throughput view"><option value="spread">Selected batch</option><option value="scaling">Batch scaling</option></select></div>
+<div class="chartbox" id="scaling"></div>
+<small id="scaleNote"></small></div>
+<div class="card chart"><div class="head"><h2>Motion at 4,096 worlds</h2>
+<select id="metric" aria-label="Trajectory metric"><option value="rms_mm">Position RMS · mm</option><option value="rms_fine_mm">RMS vs 64 substeps · mm</option><option value="rms_deg">Rotation RMS · deg</option><option value="mean_x">Mean root x · m</option><option value="mean_z">Mean root z · m</option></select></div>
+<div class="chartbox" id="trajectory"></div><small id="metricNote"></small></div>
+</section>
+<section class="card panel"><div class="head"><h2 id="resultTitle"></h2><span class="eyebrow">9 timed rollouts · 3 warmups</span></div>
+<div class="overflow"><table><thead id="tableHead"></thead><tbody id="tableBody"></tbody></table></div><small id="note"></small></section>
+<section class="card panel" id="player">
+<div class="head"><h2>Compare recorded motion</h2><span class="eyebrow">Untimed replay · 4,096 worlds</span></div>
+<div class="inspect-options">
+<label><select id="leftRun" aria-label="anySim settings"></select></label>
+<label><select id="rightRun" aria-label="Reference backend"></select></label>
+<select id="probe" aria-label="Recorded world"></select>
+<button id="jump" title="Largest body position difference in the matched anySim and native MuJoCo runs across all 101 probe worlds">Jump to peak vs MuJoCo</button>
+</div>
+<div class="play-grid">
+<div><canvas id="viewBody" aria-label="Body geometry projected onto the x and z axes"></canvas>
+<div class="scrub"><button id="play">Play</button><input type="range" id="frame" min="0" value="0" aria-label="Recorded frame"><output id="stepTime" for="frame"></output></div>
+<small>Side view at ¼ speed. Solid green shows anySim. Dashed blue shows the reference. Overlapping limbs can hide each other.</small></div>
+<div><div class="pose-readings"><div><small>Frame RMS</small><strong id="poseRMS"></strong></div><div><small>Largest gap</small><strong id="poseMax"></strong></div></div>
+<div id="bodyBars"></div><small>3D position differences in mm for this frame. Bars share a scale over the selected trajectory.</small></div>
+</div>
+</section>
+<div id="sweepPanel" class="card"><div class="head"><h2>anySim solver sensitivity</h2><span class="eyebrow">4,096 worlds</span></div>
+<p>These runs change the solver budget. Compare position error against MuJoCo at 4 and 64 substeps. The matched runs above use 4 substeps and 8 iterations.</p>
+<div class="overflow"><table><thead><tr><th>Substeps × sweeps</th><th>World-steps/s</th><th>RMS vs 4 · mm</th><th>RMS vs 64 · mm</th><th>RMS angle · deg</th><th>Max joint gap · mm</th><th>Max ground overlap · mm</th></tr></thead><tbody id="sweepBody"></tbody></table></div></div>
+<section class="explain">
+<div><h3>What counts as time</h3><p>Each rate includes computation, dispatch and waiting for completion. Setup, warmups, logging and trajectory replay are separate. Preloaded command sequences and closed-loop control are different workloads. Rendering and learner updates are excluded.</p></div>
+<div><h3>How to read the gap</h3><p>Position and rotation differences use the native FP64 trajectory as a reference. Maximal-coordinate impulses and reduced-coordinate Newton solves have different contact laws. Agreement with one engine alone cannot establish physical accuracy.</p></div>
+</section>
+<footer>__SETUP__ These measurements are specific to this machine and software stack.</footer>
+</main>
+<script id="data" type="application/json">__RESULTS__</script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), data=JSON.parse($('data').textContent);
+const replays=__PLAYBACK_DATA__;
+__PLAYBACK_SCRIPT__
+const engines={
+ anysim:['anySim','#007a5e'],mujoco:['MuJoCo CPU','#3557a7'],mjx:['MJX / JAX','#a05208'],mjwarp:['MuJoCo Warp','#a05208'],
+ genesis:['Genesis','#7545a0'],'genesis-perf':['Genesis perf.','#b1375b'],'anysim-step':['anySim host step','#577e83']
+};
+const cases={
+ gait:['Feedback gait','Eight joint servos use current angles and speeds. The quadruped takes 128 control steps with a reward after each step.'],
+ stabilize:['Cart balance','Feedback stabilizes a perturbed upright pole for 128 steps. The controller scores motion, effort and survival.'],
+ walker:['Quadruped','A free torso and eight powered leg links meet the ground under small prerecorded torques. The test lasts 32 steps.'],
+ stack:['Box stack','Five 1 kg boxes settle on a plane. The test enables all ten box pairs and five possible ground contacts.'],
+ drop:['Sphere drop','A 1 kg sphere falls from about 0.70 m onto a plane. The first 250 ms have an analytic free-fall reference.'],
+ cart:['Cart-pole','A 1 kg cart and a 0.1 kg upright pole move under a prerecorded sinusoidal force.'],
+ arm:['Two-link arm','Two hinged capsules swing under a time-varying torque at the second joint.']
+};
+const rows=data.throughput, quality=data.accuracy;
+let current=rows.some(r=>r.scene==='gait'&&r.engine==='mujoco')?'gait':'walker', n=4096;
+const initial=new URLSearchParams(location.hash.slice(1));
+const hardwareLink=$('otherGPU').getAttribute('href');
+if(Object.hasOwn(cases,initial.get('scene')))current=initial.get('scene');
+if(initial.has('worlds'))n=Number(initial.get('worlds'));
+const matchedOnly=data.gpu==='Tesla T4';
+if(matchedOnly) $('metric').querySelector('[value="rms_fine_mm"]').remove();
+const muted=new Set();
+const fmt=(v,d=2)=>v==null?'—':v.toLocaleString('en-US',{maximumFractionDigits:d,minimumFractionDigits:0});
+const compact=x=>x>=1e6?fmt(x/1e6,2)+'M':x>=1e3?fmt(x/1e3,1)+'k':fmt(x,1);
+const dist=x=>x==null?'—':(x>0&&x<.001?x.toPrecision(2):fmt(x,3));
+const item=e=>`<span class="entry"><i class="dot" style="background:${engines[e][1]}"></i>${engines[e][0]}</span>`;
+const line=(x,y,X,Y,color='#dfe6e7',extra='')=>`<line x1="${x}" y1="${y}" x2="${X}" y2="${Y}" stroke="${color}" ${extra}/>`;
+const label=(x,y,txt,align='middle')=>`<text x="${x}" y="${y}" text-anchor="${align}">${txt}</text>`;
+const svg=(s,text)=>`<svg viewBox="0 0 506 268" role="img" aria-label="${text}">${s}</svg>`;
+const dash=e=>e==='anysim-step'?'7 4':e==='genesis-perf'?'3 3':'';
+function plot(series,logarithmic){
+ const left=68,right=485,top=14,bottom=217;
+ const all=series.flatMap(([e,p])=>p);
+ if(!all.length)return '<p>Unavailable</p>';
+ let minX=logarithmic?0:0,maxX=Math.max(...all.map(p=>logarithmic?Math.log2(p[0]):p[0]));
+ const ys=all.map(p=>logarithmic?Math.log10(p[1]):p[1]);
+ let minY=Math.min(...ys),maxY=Math.max(...ys);
+ if(logarithmic){minY=Math.floor(minY);maxY=Math.ceil(maxY)}
+ else if($('metric').value.startsWith('rms')){minY=0;maxY*=1.08}
+ else{const pad=Math.max(.0001,(maxY-minY)*.08);minY-=pad;maxY+=pad;}
+ if(maxY===minY)maxY+=1;
+ let X=x=>left+(right-left)*((logarithmic?Math.log2(x):x)-minX)/(maxX-minX||1);
+ let Y=y=>bottom-(bottom-top)*((logarithmic?Math.log10(y):y)-minY)/(maxY-minY);
+ let output='';
+ const ticks=logarithmic?maxY-minY:4;
+ for(let i=0;i<=ticks;i++){
+   let y=minY+(maxY-minY)*i/ticks;
+   if(logarithmic)y=10**y;
+   output+=line(left,Y(y),right,Y(y))+label(left-8,Y(y)+4,logarithmic?compact(y):fmt(y,maxY-minY<.001?6:maxY-minY<.1?4:2),'end');
+ }
+ const xt=logarithmic?(maxX>12?[1,16,256,4096,65536]:[1,8,64,512,4096]):[0,.25,.5,.75,1].map(p=>p*maxX);
+ for(const x of xt)output+=label(X(x),237,fmt(x,2));
+ output+=label((left+right)/2,261,logarithmic?'Parallel worlds':'Simulated seconds');
+ if(logarithmic)output+=line(X(n),top,X(n),bottom,'#85969e','stroke-dasharray="4 4"');
+ for(let [e,points] of [...series].reverse()){
+   const color=engines[e][1];
+   if(!points.length)continue;
+   output+=`<polyline fill="none" stroke="${color}" stroke-width="${e==='anysim'?3:2}" stroke-linejoin="round" stroke-dasharray="${dash(e)}" points="${points.map(p=>X(p[0])+','+Y(p[1])).join(' ')}"/>`;
+   for(let [x,y] of points){
+     if(logarithmic||x===maxX)output+=`<circle cx="${X(x)}" cy="${Y(y)}" r="${logarithmic&&x===n?4.8:3.4}" fill="${color}" stroke="white" stroke-width="1.1"><title>${engines[e][0]} · ${fmt(x)} · ${fmt(y,5)}</title></circle>`;
+   }
+ }
+ return svg(output,logarithmic?'Logarithmic scaling by batch size':'Trajectory across the control intervals');
+}
+function intervalPlot(trials){
+ if(!trials.length)return '<p>No visible backend measured this batch. Select another series or batch size.</p>';
+ let lo=Math.floor(Math.log10(Math.min(...trials.map(r=>r.p10_steps_s))));
+ let hi=Math.ceil(Math.log10(Math.max(...trials.map(r=>r.p90_steps_s))));
+ const x=v=>122+348*(Math.log10(v)-lo)/(hi-lo||1);
+ let out='';
+ for(let i=lo;i<=hi;i++)out+=line(x(10**i),12,x(10**i),220)+label(x(10**i),240,compact(10**i));
+ trials.forEach((r,i)=>{
+   const e=r.engine,y=28+172*i/Math.max(1,trials.length-1),cx=x(r.median_steps_s),color=engines[e][1];
+   out+=label(0,y+4,engines[e][0],'start')+line(122,y,cx,y,color,'opacity=".28" stroke-width="8" stroke-linecap="round"');
+   out+=line(x(r.p10_steps_s),y,x(r.p90_steps_s),y,color,'stroke-width="3"');
+   out+=`<circle cx="${cx}" cy="${y}" r="5" fill="${color}"/>`;
+   out+=label(cx>405?cx-8:cx+9,y-8,compact(r.median_steps_s),cx>405?'end':'start');
+ });
+ return svg(out+label(296,261,'World-steps / s · log scale'),'Throughput at '+fmt(n)+(n===1?' world':' worlds'));
+}
+function render(){
+ setupPlayback(current);
+ $('warning').hidden=data.complete;
+ const legged=current==='walker'||current==='gait';
+ $('compilerNote').hidden=!legged||!rows.some(r=>r.engine==='mjx');
+ engines.mjx[0]=legged?'MJX / JAX†':'MJX / JAX';
+ $('cases').innerHTML=Object.entries(cases).map(([id,[title]])=>`<button type="button" data-case="${id}" aria-pressed="${current===id}">${title}</button>`).join('');
+ $('desc').textContent=cases[current][1]+(matchedOnly?' Peer measurements are available at 4,096 worlds. Batch scaling also shows the smaller anySim runs.':'');
+ const avail=[...new Set(rows.filter(r=>r.scene===current&&r.engine==='mujoco').map(r=>r.worlds))].sort((a,b)=>a-b);
+ if(!avail.includes(n))n=4096;
+ $('otherGPU').href=hardwareLink+'#scene='+current+'&worlds='+n;
+ $('worlds').innerHTML=avail.map(v=>`<option value="${v}" ${n===v?'selected':''}>${fmt(v)}</option>`).join('');
+ $('worlds').disabled=avail.length===1;
+ const batch=rows.filter(r=>r.scene===current);
+ const trials=Object.keys(engines).map(e=>batch.find(r=>r.worlds===n&&r.engine===e)).filter(Boolean);
+ const acc=quality.filter(q=>q.scene===current), getAcc=e=>acc.find(q=>q.engine===e);
+ const main=trials.find(r=>r.engine==='anysim');
+ const other=trials.filter(r=>['genesis','genesis-perf','mjx','mjwarp','mujoco'].includes(r.engine)).sort((a,b)=>b.median_steps_s-a.median_steps_s)[0];
+ if(!main||!other){$('stats').innerHTML='<p>Missing data</p>';return}
+ const mult=main.median_steps_s/other.median_steps_s;
+ const card=(title,val,note)=>`<div class="card stat"><div class="eyebrow">${title}</div><div class="num">${val}</div><small>${note}</small></div>`;
+ $('stats').innerHTML=card('anySim · Vulkan',fmt(main.median_steps_s,0),'World-steps/s at '+fmt(n)+(n===1?' world':' worlds'))+
+ card('Relative throughput',fmt(mult,2)+'×','anySim ÷ '+engines[other.engine][0]+' · fastest peer')+
+ card('Position RMS',dist(getAcc('anysim')?.position_rms_mm)+' mm','vs. MuJoCo CPU at 4,096 worlds');
+ const keys=Object.keys(engines).filter(e=>batch.some(r=>r.engine===e));
+ $('legend').innerHTML=keys.map(e=>'<button type="button" data-series="'+e+'" aria-pressed="'+!muted.has(e)+'">'+item(e)+'</button>').join('')+'<small>Select a name to toggle its curve.</small>';
+ const visible=keys.filter(e=>!muted.has(e));
+ const spread=$('view').value==='spread';
+ $('scaleTitle').textContent=spread?'Throughput at '+fmt(n)+(n===1?' world':' worlds'):'World-steps / s';
+ $('scaling').innerHTML=spread?intervalPlot(trials.filter(r=>visible.includes(r.engine))):plot(visible.map(e=>[e,batch.filter(r=>r.engine===e).sort((a,b)=>a.worlds-b.worlds).map(r=>[r.worlds,r.median_steps_s])]),true);
+ $('scaleNote').textContent=spread?'Dots show medians. Whiskers span the 10th to 90th percentiles of nine runs.':'Both axes are logarithmic. Dots are measurements. Lines connect measured sizes only.';
+ const metric=$('metric').value,c=data.curves[current]||{};
+ $('trajectory').innerHTML=plot(visible.filter(e=>c[e]&&c[e][metric]).map(e=>[e,c[e][metric].map((v,i)=>[(i+1)/60,v])]),false);
+ $('metricNote').textContent=metric==='rms_fine_mm'?'Position RMS against native MuJoCo at 64 substeps, including the distance from the 4-substep MuJoCo run.':metric.startsWith('rms')?'RMS over all moving bodies and 101 distinct worlds at each instant. Native MuJoCo at 4 substeps defines zero.':'Mean center of the first moving body across 101 distinct inputs. Coincident curves may overlap.';
+ $('resultTitle').textContent=cases[current][0]+' · '+fmt(n)+(n===1?' world':' worlds');
+ const reward=main.mean_return!=null;
+ $('tableHead').innerHTML='<tr><th>Backend</th><th>World-steps/s</th><th>10th–90th pct.</th><th>Rollout ms</th><th>anySim ÷ peer</th>'+(reward?'<th>Mean return</th>':'')+'<th>RMS mm¹</th><th>RMS deg¹</th></tr>';
+ const high=Math.max(...trials.map(r=>r.median_steps_s));
+ $('tableBody').innerHTML=trials.map(r=>{
+  const q=getAcc(r.engine);
+  return `<tr><td>${item(r.engine)}</td><td class="${r.median_steps_s===high?'best':''}">${fmt(r.median_steps_s,0)}</td><td>${compact(r.p10_steps_s)} – ${compact(r.p90_steps_s)}</td><td>${fmt(r.median_rollout_ms,3)}</td><td>${r===main?'—':fmt(r.anysim_over_engine,2)+'×'}</td>${reward?'<td>'+fmt(r.mean_return,4)+'</td>':''}<td>${dist(q?.position_rms_mm)}</td><td>${dist(q?.angle_rms_deg)}</td></tr>`;
+ }).join('');
+ $('note').textContent=([1,128,1024,4096,16384,65536].includes(n)?'':'This batch measures the CPU–Vulkan crossover only. ')+'¹ Pose differences always use 4,096 worlds. Rates and rollout times use the selected batch. One rollout contains '+main.intervals+' intervals.';
+ const sweep=batch.filter(r=>r.worlds===4096&&(r.engine==='anysim'||/^anysim-\d+-\d+$/.test(r.engine))).sort((a,b)=>a.substeps-b.substeps||a.iterations-b.iterations);
+ $('sweepPanel').hidden=sweep.length<2;
+ $('sweepBody').innerHTML=sweep.map(r=>{
+   const q=getAcc(r.engine)||{};
+   return `<tr><td>${r.substeps} × ${r.iterations}${r.engine==='anysim'?' · matched':''}</td><td>${fmt(r.median_steps_s,0)}</td><td>${dist(q.position_rms_mm)}</td><td>${dist(q.refined_position_rms_mm)}</td><td>${dist(q.angle_rms_deg)}</td><td>${dist(q.anchor_max_mm)}</td><td>${dist(q.max_ground_overlap_mm)}</td></tr>`;
+ }).join('');
+}
+$('legend').addEventListener('click',event=>{
+ const button=event.target.closest('button');
+ if(!button)return;
+ const key=button.dataset.series;
+ const active=Array.from($('legend').querySelectorAll('[aria-pressed=true]'));
+ if(muted.has(key))muted.delete(key);else if(active.length>1)muted.add(key);
+ render();
+ $('legend').querySelector('[data-series="'+key+'"]').focus({preventScroll:true});
+});
+$('cases').addEventListener('click',event=>{if(event.target.dataset.case){current=event.target.dataset.case;muted.clear();$('metric').value=current==='gait'?'mean_x':'rms_mm';render();$('cases').querySelector('[aria-pressed=true]').focus({preventScroll:true});}});
+$('worlds').addEventListener('change',e=>{n=Number(e.target.value);render()});
+$('metric').addEventListener('change',render);
+$('view').addEventListener('change',render);
+if(current==='gait')$('metric').value='mean_x';
+render();
+</script>
+</body>
+</html>

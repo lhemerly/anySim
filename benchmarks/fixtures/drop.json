@@ -1,0 +1,53 @@
+{
+  "bodies": [
+    {
+      "shape": {
+        "type": "plane"
+      },
+      "position": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      },
+      "mass": 0.0,
+      "friction": 0.8,
+      "group": 1,
+      "mask": 1
+    },
+    {
+      "shape": {
+        "type": "sphere",
+        "radius": 0.1
+      },
+      "position": {
+        "x": 0,
+        "y": 0,
+        "z": 0.7
+      },
+      "mass": 1.0,
+      "friction": 0.8,
+      "group": 1,
+      "mask": 1
+    }
+  ],
+  "joints": [],
+  "gravity": {
+    "x": 0,
+    "y": 0,
+    "z": -9.81
+  },
+  "objective": {
+    "task": "free",
+    "horizon": 0
+  },
+  "solver": {
+    "dt": 0.016666666666666666,
+    "substeps": 4,
+    "iterations": 8,
+    "integrator": "symplectic",
+    "margin": 0.0,
+    "slop": 0.0,
+    "warm_start": 0.0,
+    "ccd_events": 0
+  }
+}

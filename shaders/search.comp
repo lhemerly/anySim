@@ -1,0 +1,133 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "worlds.glsl"
+
+// Antithetic parameter-space policy search. The same environment seed
+// is used for both directions. There is one fixed 128-thread reduction tree.
+const uint POPULATE=8u, SCORE=9u, SELECT=10u, APPLY=11u;
+shared vec4 partial[128];
+shared float quality[128];
+
+void reduce(vec4 value,uint lane) {
+    partial[lane]=value;
+    barrier();
+    for (uint offset=64u;offset>0u;offset/=2u) {
+        if (lane<offset) partial[lane]+=partial[lane+offset];
+        barrier();
+    }
+}
+
+void main() {
+    uint lane=gl_LocalInvocationIndex;
+    uint id=groupNumber()*128u+lane;
+    uint center=run.weights+run.policies*PARAMS;
+    uint directions=run.policies/2u;
+    uint stats=run.scores+run.policies;
+    uint gains=stats+8u;
+    float sigma=uintBitsToFloat(run.option0);
+    float stepSize=uintBitsToFloat(run.option1);
+
+    if (run.operation==13u) {
+        // Break hidden-unit symmetry while leaving the initial actions zero.
+        if (id<INNER) {
+            bool bias=id%(OUTPUTS+1u)==OUTPUTS;
+            float gain=sqrt(6.0/float(HIDDEN+OUTPUTS));
+            io[center+id]=bias ? 0.0 : gain*sampleNoise(run.seed^0xe823adf1u,id);
+        }
+        return;
+    }
+    if (run.operation==POPULATE) {
+        if (id>=directions*PARAMS) return;
+        uint i=id/PARAMS, j=id%PARAMS;
+        uint key=scramble(run.seed^scramble(id));
+        float a=max(1e-7,0.5+0.5*sampleNoise(key,0u));
+        float b=PI*sampleNoise(key,1u);
+        float delta=sigma*sqrt(-2.0*log(a))*cos(b);
+        // For the symmetric cart system retain an odd control law.
+        bool bias=j<INNER ? j%(OUTPUTS+1u)==OUTPUTS : (j-INNER)%(FAN_IN+1u)==FAN_IN;
+        if (SYSTEM==4u && bias) delta=0.0;
+        float current=io[center+j];
+        uint dest=run.weights+2u*i*PARAMS+j;
+        io[dest]=current+delta;
+        io[dest+PARAMS]=current-delta;
+        return;
+    }
+    if (run.operation==SCORE) {
+        uint candidate=groupNumber();
+        uint replicas=run.n/run.policies;
+        vec4 result=vec4(0);
+        uint count=0u;
+        for (uint w=lane;w<replicas;w+=128u) {
+            uint index=candidate*replicas+w;
+            vec4 reward=data[slot(index,SUMS)];
+            result.xz+=reward.xw;
+            count+=uint(data[slot(index,METRICS)].x);
+        }
+        // Per-lane counts fit in uint. Split before reduction so both sums
+        // are exact even for the maximum number of worlds and steps.
+        result.yw=vec2(count&65535u,count>>16u);
+        reduce(result,lane);
+        if (lane==0u) {
+            io[run.scores+candidate]=partial[0].x/float(replicas);
+            uint low=uint(partial[0].y);
+            io[gains+candidate]=float(low&65535u);
+            io[gains+run.policies+candidate]=partial[0].z;
+            io[gains+2u*run.policies+candidate]=partial[0].w+float(low>>16u);
+        }
+        return;
+    }
+    if (run.operation==SELECT) {
+        vec2 returns=vec2(0);
+        vec2 steps=vec2(0);
+        float faults=0.0;
+        if (lane<directions) {
+            uint i=run.scores+2u*lane, j=gains+2u*lane;
+            returns=vec2(io[i],io[i+1u]);
+            steps.x=io[j]+io[j+1u];
+            steps.y=io[j+2u*run.policies]+io[j+2u*run.policies+1u];
+            faults=io[j+run.policies]+io[j+run.policies+1u];
+        }
+        quality[lane]=max(returns.x,returns.y);
+        memoryBarrierBuffer();
+        barrier();
+        uint rank=0u;
+        for (uint i=0u;i<directions;++i) {
+            if (quality[i]>quality[lane] || (quality[i]==quality[lane] && i<lane)) ++rank;
+        }
+        bool selected=lane<directions && rank<run.first;
+        vec2 chosen=selected ? returns : vec2(0);
+        reduce(vec4(chosen.x+chosen.y,faults,steps),lane);
+        float mean=partial[0].x/(2.0*run.first);
+        if (lane==0u) {
+            io[stats+3u]=(run.duration==0u?0.0:io[stats+3u])+partial[0].y;
+            uint carry=uint(partial[0].z);
+            for (uint i=0u;i<4u;++i) {
+                uint j=stats+4u+i;
+                if (i==1u) carry+=uint(partial[0].w);
+                if (run.duration>0u) carry+=uint(io[j]);
+                io[j]=float(carry&65535u);
+                carry>>=16u;
+            }
+        }
+        // Avoid cancellation when the whole population nears the horizon.
+        barrier();
+        vec2 centered=selected ? returns-mean : vec2(0);
+        reduce(vec4(dot(centered,centered),0,0,0),lane);
+        float variance=partial[0].x/(2.0*run.first);
+        float scale=variance>1e-10 ? stepSize/(run.first*sqrt(variance)) : 0.0;
+        if (lane<directions) io[gains+lane]=selected ? scale*(returns.x-returns.y) : 0.0;
+        if (lane==0u) {
+            io[stats]=mean;
+            io[stats+1u]=sqrt(variance);
+        }
+        return;
+    }
+    if (run.operation==APPLY && id<PARAMS) {
+        float change=0;
+        for (uint i=0u;i<directions;++i) {
+            uint base=run.weights+2u*i*PARAMS+id;
+            change+=io[gains+i]*(io[base]-io[base+PARAMS]);
+        }
+        io[center+id]+=change/(2.0*sigma);
+    }
+}

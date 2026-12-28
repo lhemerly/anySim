@@ -1,0 +1,157 @@
+namespace anysim
+
+/// Clipped proximal policy optimization using continuous actions. Each
+/// update collects one rollout and reuses it for several full-batch epochs.
+@derive(Copy, std.Json)
+pub struct PPO {
+    pub updates: u32 = 64
+    pub steps: u32 = 32
+    pub epochs: u32 = 4
+    pub sigma: f32 = 0.5
+    pub rate: f32 = 0.035
+    pub value_rate: f32 = 0.08
+    pub gamma: f32 = 0.99
+    pub gae_lambda: f32 = 0.95
+    pub clip: f32 = 0.2
+}
+
+@derive(std.Json)
+pub struct ActorCritic {
+    pub settings: PPO
+    pub seed: u32
+    pub plan: Plan
+    pub adapter: anysim.vk.Adapter
+    pub device_bytes: u64
+    pub wall_ns: u64
+    pub device_ns: u64
+    pub active_steps: u64
+    pub last_mean_reward: f32
+    pub last_boundary_rate: f32
+    pub zero: Evaluation
+    pub trained: Evaluation
+    pub policy: Policy
+}
+
+priv fn ppo_setup(scene: Scene, cfg: Config, s: PPO) -> Config fails { anysim.vk.Error } {
+    anysim.vk.ensure(!cfg.compact && cfg.hidden==0, "PPO uses persistent observations and an affine actor")?
+    anysim.vk.ensure(s.updates>0 && s.updates<=4096 && s.steps>0 && s.steps<=256 && s.epochs>0 && s.epochs<=32,
+        "PPO requires 1..4096 updates, 1..256 steps and 1..32 epochs")?
+    anysim.vk.ensure(within(s.gamma,0.0,1.0) && within(s.gae_lambda,0.0,1.0) && within(s.clip,0.0001,1.0) &&
+        within(s.rate,0.000001,1.0) && within(s.value_rate,0.000001,1.0) && within(s.sigma,0.0001,3.0),
+        "invalid PPO discount, decay, clip, learning rate or action standard deviation")?
+    let setup = Config {
+        trace_steps: s.steps, sequence_steps: 1, policies: 1, controller_channels: 0, autoreset: true,
+        sensor: Sensor {}, snapshots: false, ..cfg.clone()
+    }
+    let p = compile(scene,setup)?.plan
+    anysim.vk.ensure(p.actions>0 && (p.kernel!=0 || !p.environment.is_empty()),"PPO needs actions and an objective")?
+    let n = p.worlds.to_u64()
+    let samples = n*s.steps.to_u64()
+    let value = 2*p.observations.to_u64()+1
+    let size = p.parameters()+value
+    anysim.vk.ensure(samples>=2 && samples<=1048576 && samples*size<=134217728,
+        "PPO needs 2..1048576 samples and at most 134217728 sample-parameter pairs per update")?
+    // Match the offsets in ppo.comp. No staging buffers for optimization.
+    let planes = (2*p.actions.to_u64()+4)*samples
+    let scratch = 4*((n+127)/128)+value+size*(2+(samples+1023)/1024)
+    let channels = (planes+scratch+n-1)/n
+    anysim.vk.ensure(channels<=65536,"increase the PPO world count or reduce rollout length")?
+    setup.controller_channels = channels.to_u32()
+    setup
+}
+
+priv fn ppo_pass(mut b: Batch, s: PPO, op: u32, epoch: u32, groups: u32, cost: u64)
+    needs { anysim.vk.Api } fails { anysim.vk.Error } {
+    let p = b.shape
+    let push = constants(p,op,s.steps,epoch,0,0)
+    push[6] = s.epochs
+    push[14] = field(p,.ControllerMemory).first.to_u32()
+    push[15] = p.controller_channels
+    let budget = p.work_limit.to_u64()
+    let slice = std.num.clamp(budget/cost,1,groups.to_u64()).to_u32()
+    let first: u32 = 0
+    while first<groups {
+        let count = std.num.min(slice,groups-first)
+        if op==17 {
+            push[3] = s.sigma.to_bits()
+            push[4] = s.rate.to_bits()
+            push[5] = s.value_rate.to_bits()
+            push[6] = s.gamma.to_bits()
+            push[7] = s.gae_lambda.to_bits()
+            push[8] = s.clip.to_bits()
+        } else {
+            push[4] = first
+            push[5] = first+count
+        }
+        b.engine.charge(cost*count.to_u64(),budget)?
+        b.engine.dispatch(b.controller ?? std.u64.MAX,count,push)?
+        first+=count
+    }
+    b.engine.depends()
+}
+
+// Record once. Episode serial and elapsed time determine fresh action
+// noise on each replay. The Adam counter also advances on device.
+priv fn record_ppo(mut b: Batch, s: PPO, seed: u32) needs { anysim.vk.Api } fails { anysim.vk.Error } {
+    let p = b.shape
+    let size = p.parameters().to_u32()+2*p.observations+1
+    let count = p.worlds*s.steps
+    let blocks = (p.worlds+127)/128
+    let tiles = (count+1023)/1024
+    b.cached = .None
+    b.engine.begin()?
+    ppo_pass(mut b,s,17,0,1,1)?
+    b.engine.run()?
+    b.engine.begin()?
+    b.engine.start_timer()
+    dispatch_rollout(mut b,Rollout { control: .Shader, steps: s.steps, record: true, seed })?
+    b.engine.depends()
+    ppo_pass(mut b,s,18,0,blocks,128*s.steps.to_u64()*(2*p.observations.to_u64()+5))?
+    ppo_pass(mut b,s,19,0,1,blocks.to_u64())?
+    for epoch in 0..s.epochs.to_u64() {
+        ppo_pass(mut b,s,20,epoch.to_u32(),(count+127)/128,128*size.to_u64())?
+        ppo_pass(mut b,s,21,epoch.to_u32(),size*tiles,1024)?
+        ppo_pass(mut b,s,22,epoch.to_u32(),size,tiles.to_u64())?
+    }
+    b.engine.stop_timer()
+    b.engine.end()?
+}
+
+/// Train an affine tanh actor and a separate value baseline. Only the
+/// final weights and summaries leave the device during fitting.
+pub fn fit_ppo(scene: Scene, cfg: Config, s: PPO)
+    -> ActorCritic needs { anysim.vk.Api, std.sys.Fs, std.Unsafe } fails { anysim.vk.Error } {
+    let setup = ppo_setup(scene,cfg,s)?
+    let code = anysim.vk.Kernel.load(std.path.join(cfg.kernel_dir,"ppo.spv"))?
+    let b = Batch.open(scene,setup)?
+    defer b.close()
+    let p = b.plan()
+    b.set_controller(code)?
+    record_ppo(mut b,s,cfg.seed)?
+    let gpu: u64 = 0
+    let begin = std.perf.now_ns()
+    for _iteration in 0..s.updates.to_u64() {
+        b.engine.submit()?
+        b.wait()?
+        gpu+=b.gpu_ns()
+    }
+    let wall = std.perf.now_ns()-begin
+    let stats = b.read(.Scores)?
+    anysim.vk.ensure(stats[10]==s.updates.to_f32() && stats[11]==0.0,"invalid PPO update or non-finite returns")?
+    for f in b.read(.Faults)? { anysim.vk.ensure(f==0.0,"numerical fault during PPO rollout")? }
+    let policy = Policy {
+        task: scene.objective.task, environment: p.environment.clone(), inputs: p.observations,
+        outputs: p.actions, weights: b.read(.Weights)?
+    }
+    let seed = cfg.seed ^ 2147483648
+    let holdout = Config {
+        worlds: std.num.min(cfg.worlds,4096), seed, sequence_steps: 1, trace_steps: 0, snapshots: false, ..cfg.clone()
+    }
+    let limit = if p.horizon==0 { s.steps } else { std.num.min(65536,p.horizon) }
+    let eval = compare(scene,holdout,policy,limit)?
+    ActorCritic {
+        settings: s, seed: cfg.seed, plan: p.clone(), adapter: b.adapter(), device_bytes: b.device_bytes(),
+        wall_ns: wall, device_ns: gpu, active_steps: p.worlds.to_u64()*s.steps.to_u64()*s.updates.to_u64(),
+        last_mean_reward: stats[8], last_boundary_rate: stats[9], zero: eval.zero, trained: eval.trained, policy
+    }
+}

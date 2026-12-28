@@ -1,0 +1,17 @@
+<mujoco model="drop">
+  <compiler angle="radian" inertiafromgeom="false" balanceinertia="false" />
+  <option timestep="0.004166666666666667" gravity="0 0 -9.81" integrator="Euler" solver="Newton" iterations="8" tolerance="1e-8" cone="elliptic" impratio="1" ls_iterations="20" ls_tolerance="0.01" jacobian="dense">
+    <flag warmstart="disable" />
+  </option>
+  <default>
+    <geom condim="3" friction="0.8 0 0" solref="0.01 1" solimp="0.9 0.95 0.001" margin="0" />
+  </default>
+  <worldbody>
+    <geom name="floor" type="plane" size="0 0 0.1" contype="1" conaffinity="1" />
+    <body name="b1" pos="0 0 0.7">
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.004 0.004 0.004" />
+      <freejoint name="root1" />
+      <geom name="g1" type="sphere" size="0.1" contype="1" conaffinity="1" />
+    </body>
+  </worldbody>
+</mujoco>

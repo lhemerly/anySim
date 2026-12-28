@@ -1,0 +1,46 @@
+namespace anysim
+
+/// Reusable output buffers for single-step host controllers. State after a
+/// reset goes in observation. The last action's successor is next_value().
+pub struct Frame {
+    pub observation: Vec<f32>
+    pub terminal_observation: Vec<f32>
+    pub result: Vec<f32>
+    pub detail: Vec<f32>
+}
+
+pub fn Frame.new(p: Plan) -> Frame {
+    let obs = p.elements(.Observation)
+    let info = p.elements(.Result)
+    Frame {
+        observation: Vec.filled<f32>(obs, 0.0), terminal_observation: Vec.filled<f32>(obs, 0.0),
+        result: Vec.filled<f32>(info, 0.0), detail: Vec.filled<f32>(info, 0.0)
+    }
+}
+
+pub fn Frame.reward(f: Frame, w: u64) -> f32 { f.result[4*w] }
+pub fn Frame.terminated(f: Frame, w: u64) -> bool { f.result[4*w+1] > 0.0 }
+pub fn Frame.truncated(f: Frame, w: u64) -> bool { f.result[4*w+2] > 0.0 }
+pub fn Frame.done(f: Frame, w: u64) -> bool { f.terminated(w) || f.truncated(w) }
+pub fn Frame.next_value(f: Frame, w: u64, channel: u64) -> f32 {
+    let j = (f.result.len()/4)*channel+w
+    if f.done(w) { f.terminal_observation[j] } else { f.observation[j] }
+}
+
+/// One completion fence for upload, simulation and batched readback.
+/// Reuse the same Frame for each call to avoid per-step allocations.
+pub fn Batch.step_into(mut b: Batch, actions: [f32], mut frame: Frame)
+    needs { anysim.vk.Api, std.Unsafe } fails { anysim.vk.Error } {
+    let p = b.shape
+    anysim.vk.ensure(!p.compact,"step_into requires persistent observations, disable compact mode")?
+    let obs = p.elements(.Observation)
+    let r = p.elements(.Result)
+    anysim.vk.ensure(frame.observation.len() == obs && frame.terminal_observation.len() == obs &&
+        frame.result.len() == r && frame.detail.len() == r, "wrong output frame dimensions")?
+    interact(mut b, actions, true)?
+    let n = actions.len()
+    b.engine.get(n, mut frame.observation)?
+    b.engine.get(n+obs, mut frame.terminal_observation)?
+    b.engine.get(n+2*obs, mut frame.result)?
+    b.engine.get(n+2*obs+r, mut frame.detail)?
+}

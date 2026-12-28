@@ -1,0 +1,115 @@
+{
+  "bodies": [
+    {
+      "shape": {
+        "type": "sphere",
+        "radius": 0.01
+      },
+      "position": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      },
+      "mass": 0.0,
+      "friction": 0.8,
+      "group": 1,
+      "mask": 0
+    },
+    {
+      "shape": {
+        "type": "capsule",
+        "radius": 0.045,
+        "half_length": 0.2
+      },
+      "position": {
+        "x": 0,
+        "y": 0,
+        "z": -0.2
+      },
+      "mass": 0.42,
+      "friction": 0.8,
+      "group": 1,
+      "mask": 0
+    },
+    {
+      "shape": {
+        "type": "capsule",
+        "radius": 0.045,
+        "half_length": 0.2
+      },
+      "position": {
+        "x": 0,
+        "y": 0,
+        "z": -0.6
+      },
+      "mass": 0.42,
+      "friction": 0.8,
+      "group": 1,
+      "mask": 0
+    }
+  ],
+  "joints": [
+    {
+      "kind": "hinge",
+      "a": 0,
+      "b": 1,
+      "anchor_a": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      },
+      "anchor_b": {
+        "x": 0,
+        "y": 0,
+        "z": 0.2
+      },
+      "axis": {
+        "x": 0,
+        "y": 1,
+        "z": 0
+      }
+    },
+    {
+      "kind": "hinge",
+      "a": 1,
+      "b": 2,
+      "anchor_a": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": -0.19999999999999996
+      },
+      "anchor_b": {
+        "x": 0,
+        "y": 0,
+        "z": 0.2
+      },
+      "axis": {
+        "x": 0,
+        "y": 1,
+        "z": 0
+      },
+      "motor": "effort",
+      "channel": 0,
+      "effort": 1.0
+    }
+  ],
+  "gravity": {
+    "x": 0,
+    "y": 0,
+    "z": -9.81
+  },
+  "objective": {
+    "task": "free",
+    "horizon": 0
+  },
+  "solver": {
+    "dt": 0.016666666666666666,
+    "substeps": 4,
+    "iterations": 8,
+    "integrator": "symplectic",
+    "margin": 0.0,
+    "slop": 0.0,
+    "warm_start": 0.0,
+    "ccd_events": 0
+  }
+}

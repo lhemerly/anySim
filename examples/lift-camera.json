@@ -1,0 +1,6 @@
+{
+  "eye": { "x": 1.7, "y": -2.3, "z": 1.35 },
+  "target": { "z": 0.8 },
+  "vertical_fov": 38,
+  "samples": 8
+}

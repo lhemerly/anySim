@@ -1,0 +1,151 @@
+namespace anysim
+
+test "swept impacts for every supported primitive pair" {
+    provide { anysim.vk.Api, std.Unsafe, std.sys.Host } {
+        // In a single discrete step a 0.1 m projectile travels 2 m.
+        // Independent masks put all nine contact variants in one shader.
+        let shapes: Vec<Shape> = [
+            .Plane, .Sphere(0.05), .Capsule { radius: 0.05, half_length: 0.1 },
+            .Box(xyz(0.05,0.1,0.15))
+        ]
+        let s = Scene {
+            gravity: V3 {}, solver: Solver { dt: 0.01, iterations: 24, substeps: 1, ccd_events: 3 }
+        }
+        let targets: Vec<f32> = []
+        for x in 0..4 {
+            for y in std.num.max(x, 1)..4 {
+                let bit: u32 = 1 << targets.len().to_u32()
+                let q = if x == 0 { Rotation.axis(V3 { y: -1.0 }, std.f32.PI/2.0) } else { Rotation {} }
+                s.bodies.push(Body { shape: shapes[x], rotation: q, mass: 0.0, group: bit, mask: bit })
+                s.bodies.push(Body {
+                    shape: shapes[y], group: bit, mask: bit,
+                    position: V3 { x: -1.0 }, velocity: V3 { x: 200.0 }, restitution: 1.0, friction: 0.0
+                })
+                targets.push(if x == 0 { -1.1 } else { -1.2 })
+            }
+        }
+        assert targets.len() == 9
+        let b = Batch.open(s, Config { worlds: 3 })?
+        defer b.close()
+        assert b.plan().edges == 9
+        b.rollout(Rollout {})?
+        let x = b.read(.State)?
+        for j in 0..targets.len() {
+            let offset = 3*16*(j*2+1)
+            assert near(x[offset], targets[j], 0.002)
+            assert near(x[offset+24], -200.0, 0.02)
+        }
+    }
+}
+
+test "sweep takes multiple impacts and does not stop near misses" {
+    provide { anysim.vk.Api, std.Unsafe, std.sys.Host } {
+        let barrier = Body { shape: .Box(xyz(0.025,0.1,0.1)), mass: 0.0 }
+        let s = Scene {
+            gravity: V3 {}, solver: Solver { dt: 0.01, substeps: 1, ccd_events: 4 }
+            bodies: [
+                Body { position: V3 { x: 0.525 }, ..barrier },
+                Body { position: V3 { x: -0.525 }, ..barrier },
+                Body { shape: .Sphere(0.05), velocity: V3 { x: 250.0 }, restitution: 1.0 }
+            ]
+        }
+        let b = Batch.open(s, Config { worlds: 13 })?
+        defer b.close()
+        let state = b.read(.State)?
+        state[32*13+4+1] = 0.151
+        b.write(.State, state)?
+        b.rollout(Rollout {})?
+        let x = b.read(.State)?
+        assert near(x[32*13], 0.2, 0.0001)
+        assert near(x[40*13], -250.0, 0.0001)
+        assert near(x[32*13+4], 2.5, 0.0001)
+        assert near(x[40*13+4], 250.0, 0.0001)
+    }
+}
+
+test "later color mask words still resolve their active contacts" {
+    provide { anysim.vk.Api, std.Unsafe, std.sys.Host } {
+        let s = Scene { bodies: [sphere(0.2, V3 { z: 0.2 })] }
+        for i in 0..40 {
+            s.bodies.push(Body { position: V3 { z: i.to_f32()-39.0 }, ..floor() })
+        }
+        let b = Batch.open(s, Config { worlds: 5 })?
+        defer b.close()
+        assert b.plan().colors == 40
+        b.rollout(Rollout { steps: 100 })?
+        let x = b.read(.State)?
+        let f = b.read(.Contacts)?
+        assert near(x[2], 0.2, 0.0005)
+        assert near(f[2], 9.81, 0.001)
+    }
+}
+
+test "spin alone hits thin obstacles between matching endpoint shapes" {
+    provide { std.sys.Host, anysim.vk.Api, std.Unsafe } {
+        let obstacles: Vec<Shape> = [
+            .Plane,.Sphere(0.055),.Capsule { radius: 0.055, half_length: 0.08 },.Box(xyz(0.05,0.055,0.095))
+        ]
+        let rods: Vec<Shape> = [.Capsule { radius: 0.04, half_length: 0.8 }, .Box(xyz(0.04,0.04,0.8))]
+        let s = Scene { gravity: V3 {}, solver: Solver { dt: 0.01, substeps: 1, iterations: 16 } }
+        for obstacle in obstacles {
+            for rod in rods {
+                let mask: u32 = 1 << (s.bodies.len()/2).to_u32()
+                let q = if obstacle is .Plane { Rotation.axis(V3 { x: 1.0 },0.5*std.f32.PI) } else { Rotation {} }
+                s.bodies.push(Body {
+                    group: mask, mask, shape: obstacle, rotation: q, mass: 0.0, position: V3 { y: 0.5 }
+                })
+                s.bodies.push(Body {
+                    group: mask, mask, shape: rod, spin: V3 { x: 100.0*std.f32.PI }, friction: 0.0, restitution: 0.15
+                })
+            }
+        }
+        for events in [0u32,8u32] {
+            s.solver.ccd_events = events
+            let b = Batch.open(s,Config { worlds: 5 })?
+            defer b.close()
+            b.rollout(Rollout {})?
+            let x = b.read(.State)?
+            let report = b.diagnostics()?
+            assert report.numerical_faults==0
+            for k in 0..8 {
+                let offset = (2*k+1)*5*16
+                let v = xyz(x[offset+40],x[offset+41],x[offset+42])
+                if events==0 { assert v.length()==0.0 }
+                else {
+                    assert v.length()>1.0
+                    assert x[offset+60]<300.0
+                }
+            }
+        }
+    }
+}
+
+test "rotating capsule matches analytical time of impact and angular impulse" {
+    provide { std.sys.Host, anysim.vk.Api, std.Unsafe } {
+        let s = Scene {
+            gravity: V3 {}, solver: Solver { dt: 0.01, substeps: 1, ccd_events: 1 },
+            bodies: [
+                Body { shape: .Plane, mass: 0.0, position: V3 { y: 0.5 },
+                    rotation: Rotation.axis(V3 { x: 1.0 },0.5*std.f32.PI) },
+                Body { shape: .Capsule { radius: 0.04, half_length: 0.8 }, restitution: 0.15,
+                    friction: 0.0, spin: V3 { x: 100.0*std.f32.PI } }
+            ]
+        }
+        let b = Batch.open(s,Config {})?
+        defer b.close()
+        b.rollout(Rollout {})?
+        let x = b.read(.State)?
+        // The negative end cap touches the plane at h sin(a) + r = 0.50.
+        let h: f64 = 0.8
+        let r: f64 = 0.04
+        let rate = 100.0*std.f64.PI
+        let length = std.f64.sqrt(h*h-(0.5-r)*(0.5-r))
+        let time = std.f64.atan2(0.5-r,length)/rate
+        let tube = h/(h+2.0*r/3.0)
+        let inertia = tube*(h*h/3.0+r*r/4.0)+(1.0-tube)*(0.4*r*r+h*h+0.75*h*r)
+        let impulse = 1.15*rate*length/(1.0+length*length/inertia)
+        assert std.f64.abs(x[17].to_f64()+impulse*(0.01-time))<0.00003
+        assert std.f64.abs(x[25].to_f64()+impulse)<0.003
+        assert std.f64.abs(x[28].to_f64()-(rate-length*impulse/inertia))<0.005
+    }
+}
