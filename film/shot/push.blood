@@ -1,0 +1,141 @@
+namespace bloodshot.anysim_intro
+
+priv fn sensors(mut s:bloodshot.Stage,mut v:ui.View<bloodshot.PreviewMsg>,t:f32) {
+    backdrop(mut s,412.0,264.0,BLUE)
+    chapter(mut s,mut v,"03   /   CAMERA INPUTS",t,7.6)
+    strong(mut s,mut v,"views","What the agent sees",42.0,68.0,35.0,LITE)
+    let area = ui.Rect.new(44.0,137.0,519.0,346.0)
+    flat(mut s,42.0,135.0,523.0,350.0,BLUE)
+    s.image(1u32,area,1.0)
+    let z = sweep(t,3.78,0.98)
+    let ids = sweep(t,5.33,0.98)
+    if z>0.0 { s.image_clipped(2u32,area,ui.Rect.new(area.x,area.y,area.w*z,area.h),1.0,false) }
+    if ids>0.0 { s.image_clipped(3u32,area,ui.Rect.new(area.x,area.y,area.w*ids,area.h),1.0,false) }
+    let active = [1.0-z,z-ids,ids]
+    let lines = ["Color","Depth","Object labels"]
+    let desc = ["Light and surfaces","Distance from the lens","One ID per object"]
+    let hues = [AMBER,COOL,MINT]
+    for i in 0..3 {
+        let y = 162.0+106.0*i.to_f32()
+        let u = active[i]
+        let tone = ink(STEEL,hues[i],u)
+        let x = 629.0+6.0*u
+        flat(mut s,604.0,y+6.0,4.0,59.0,ink(BLUE,hues[i],u))
+        strong(mut s,mut v,"channel$i",lines[i],x,y,26.0,tone)
+        plain(mut s,mut v,"detail$i",desc[i],x,y+40.0,16.0,ink(STEEL,LITE,u))
+    }
+}
+
+priv fn pad_point(center:ui.canvas.Pt,k:f32,x:f32,y:f32) -> ui.canvas.Pt {
+    shift(center,k*x,-k*y)
+}
+priv fn push_probe(d:[f32],w:u64,f:u64,p:ui.canvas.Pt,k:f32) -> ui.canvas.Pt {
+    let i = 2+(f*64+w)*2
+    pad_point(p,k,d[i],d[i+1])
+}
+priv fn pad_grid(mut s:bloodshot.Stage,center:ui.canvas.Pt,k:f32) {
+    let a = 43.0
+    let b = 130.0
+    let w = 874.0
+    let h = 333.0
+    flat(mut s,a,b,w,h,INK.with_alpha(0.42))
+    for i in 0..25 {
+        let x = center.x+(i.to_f32()-12.0)*k*0.2
+        if x>a && x<a+w { flat(mut s,x,b,0.9,h,BLUE.with_alpha(if i==12 {0.74} else {0.39})) }
+    }
+    for i in 0..13 {
+        let y = center.y+(i.to_f32()-6.0)*k*0.2
+        if y>b && y<b+h { flat(mut s,a,y,w,0.9,BLUE.with_alpha(if i==6 {0.74} else {0.39})) }
+    }
+    for i in 0..4 {
+        let x = if i%2==0 {a} else {a+w}
+        let y = if i<2 {b} else {b+h}
+        beam(mut s,pt(x,y),pt(x+(if i%2==0 {14.0} else {-14.0}),y),2.0,STEEL)
+        beam(mut s,pt(x,y),pt(x,y+(if i<2 {14.0} else {-14.0})),2.0,STEEL)
+    }
+}
+priv fn proposals(mut s:bloodshot.Stage,d:[f32],p:ui.canvas.Pt,k:f32,t:f32) {
+    let amt = 32.0*sat((t-3.43)/4.49)
+    let chosen = d[4226].to_u64()
+    let focus = sweep(t,8.24,1.03)
+    let end = 1.0-sweep(t,10.15,0.98)
+    if amt<=0.0 || end<=0.0 { return }
+    for i in 0..65 {
+        let key = i==64
+        if i!=chosen {
+            let w = if key {chosen} else {i}
+            let alpha = if key {0.39+0.61*focus} else {0.40-0.31*focus}
+            let col = (if key && focus>0.0 {ink(COOL,AMBER,focus)} else {COOL}).with_alpha(alpha*end)
+            let prev = push_probe(d,w,0,p,k)
+            for j in 1..9 {
+                let time = std.num.clamp<f32>(amt,0.0,(4*j).to_f32())
+                let f = time.to_u64()
+                let a = push_probe(d,w,f,p,k)
+                let next = if f<32 { along(a,push_probe(d,w,f+1,p,k),time-f.to_f32()) } else { a }
+                beam(mut s,prev,next,if key {1.4+focus*2.3} else {1.2},col)
+                prev = next
+                if time>=amt { break }
+            }
+            disc(mut s,prev,if key {3.0+4.0*focus} else {2.6},col)
+            if key && focus>0.0 {
+                arc(mut s,prev,13.0+7.0*(1.0-focus),1.65,1.0,AMBER.with_alpha(focus*end))
+            }
+        }
+    }
+}
+
+priv fn block(mut s:bloodshot.Stage,p:ui.canvas.Pt,k:f32,z:f32,w:f32) {
+    let dx = 0.14*k*(1.0-2.0*z*z)
+    let dy = -0.14*k*(2.0*z*w)
+    let a = shift(p,-dx+dy,-dy-dx)
+    let b = shift(p,dx+dy,dy-dx)
+    let c = shift(p,dx-dy,dy+dx)
+    let d = shift(p,-dx-dy,-dy+dx)
+    let m = ui.Color.from_rgb(0x179fa9,1.0)
+    radial(mut s,shift(p,3.0,4.0),0.31*k,0.30*k,DARK,DARK.with_alpha(0.0),30,0.0)
+    blend(mut s,shift(a,2.0,3.0),shift(b,2.0,3.0),shift(c,2.0,3.0),shift(d,2.0,3.0),m,BLUE)
+    blend(mut s,a,b,c,d,COOL,m)
+    beam(mut s,a,b,1.7,LITE)
+    beam(mut s,a,d,1.1,COOL)
+    disc(mut s,p,2.6,INK)
+}
+priv fn planner(r:Takes,mut s:bloodshot.Stage,mut v:ui.View<bloodshot.PreviewMsg>,t:f32) {
+    backdrop(mut s,528.0,269.0,BLUE)
+    chapter(mut s,mut v,"04   /   MODEL PREDICTIVE CONTROL",t,15.0)
+    let begin = sweep(t,2.42,1.85)
+    let follow = sweep(t,10.52,2.0)
+    let center = pt(431.0+108.0*begin-204.0*follow,297.0)
+    let k = 306.0-112.0*begin+150.0*follow
+    pad_grid(mut s,center,k)
+    let target = pad_point(center,k,r.push[0],r.push[1])
+    let frame = sat((t-9.98)/0.35)+51.0*sat((t-11.29)/2.49)
+    let goal = sweep(t,13.78,0.6)
+    let f = frame.to_u64()
+    let u = frame-f.to_f32()
+    let i = 4227+f*8
+    let grav = if t<3.55 { "Start from one state" } else if t<8.24 { "Try 64 actions" }
+        else if t<10.0 { "Select the best plan" } else if t<11.29 { "Take one step" }
+        else if t<13.78 { "Plan again at every step" } else { "Target reached" }
+    strong(mut s,mut v,"phase",grav,42.0,66.0,35.0,ink(LITE,MINT,goal))
+    let count = if t<3.55 { "SNAPSHOT" } else if t<9.98 { "32 STEPS AHEAD" } else { "STEP   $f" }
+    label(mut s,mut v,"ahead",count,771.0,85.0,15.0,COOL)
+    let rr = 0.19*k
+    disc(mut s,target,rr,MINT.with_alpha(0.11+0.24*goal))
+    arc(mut s,target,rr,2.0+goal,1.0,MINT)
+    arc(mut s,target,0.6*rr,1.0,1.0,MINT.with_alpha(0.6))
+    disc(mut s,target,4.0,MINT)
+    if goal>0.0 {arc(mut s,target,rr+goal*38.0,2.0,1.0,MINT.with_alpha(1.0-goal))}
+    let ball = pad_point(center,k,mix(r.push[i],r.push[i+8],u),mix(r.push[i+1],r.push[i+9],u))
+    let box = pad_point(center,k,mix(r.push[i+4],r.push[i+12],u),mix(r.push[i+5],r.push[i+13],u))
+    proposals(mut s,r.push,center,k,t)
+    if frame>1.0 { beam(mut s,pad_point(center,k,r.push[4227],r.push[4228]),ball,2.0,ORANGE.with_alpha(0.58)) }
+    block(mut s,box,k,mix(r.push[i+6],r.push[i+14],u),mix(r.push[i+7],r.push[i+15],u))
+    orb(mut s,ball,k*0.16,ORANGE)
+    let c = [AMBER,COOL,MINT]
+    let key = ["PUSHER","BOX","TARGET"]
+    for n in 0..3 {
+        let x = 49.0+n.to_f32()*134.0
+        disc(mut s,pt(x,490.0),4.2,c[n])
+        label(mut s,mut v,"actor$n",key[n],x+13.0,481.0,13.0,MUTED)
+    }
+}

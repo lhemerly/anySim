@@ -1,16 +1,25 @@
 # anySim
 
-[**Explore benchmarks and 3D replays**](https://lhemerly.github.io/anySim/) · [Download Linux build and raw evidence](https://github.com/lhemerly/anySim/releases/tag/v0.1.0) · [Physics](docs/physics.md) · [RL API](docs/rl.md)
+[**Watch the tour**](https://lhemerly.github.io/anySim/#film) · [**Jump to speedups**](https://lhemerly.github.io/anySim/#speedups) · [Benchmarks and 3D replays](https://lhemerly.github.io/anySim/) · [Linux build and raw evidence](https://github.com/lhemerly/anySim/releases/tag/v0.1.0) · [Physics](docs/physics.md) · [RL API](docs/rl.md)
 
 A headless simulator for running many independent physics worlds on one Vulkan device. The host, scene compiler, RL API, driver bindings, tests and CLI are written in [Blood](https://github.com/anomalyco/blood). The physics solver, policies, rewards, planning, training and cameras run as Vulkan compute shaders. GLSL is compiled to SPIR-V at build time. The runtime uses the system Vulkan loader directly.
 
-On a Radeon RX 6600 XT, [1,048,576 articulated walkers](results/scale/pace.json) completed 594 steps each in 79.4 seconds of timed wall time. The hand-designed feedback gait ran on the GPU, with no falls, resets or reported numerical faults. See [measurement conditions and limits](docs/benchmarks.md) before comparing throughput.
+[![Watch anySim in motion. An orange quadruped walks across a grid.](site/media/poster.jpg)](https://lhemerly.github.io/anySim/#film)
 
-The [Radeon comparison](benchmarks/REPORT.md) uses separate matched models with the general 3D solver. At 4,096 worlds the closed-loop quadruped ran at 7.84 million world-steps/s in anySim. Its torso traveled 15.90 cm versus 19.95 cm in native MuJoCo. Native MuJoCo was faster for a single world.
+[**Play the 1:42 video**](https://lhemerly.github.io/anySim/#film) · [MP4](https://lhemerly.github.io/anySim/media/anysim.mp4) · [Bloodshot source and transcript](film/)
 
-On a [Tesla T4 on Colab](benchmarks/colab/REPORT.md), the same gait reached 4.98 million world-steps/s at 4,096 worlds. Genesis in performance mode reached 327,000. The anySim position RMS difference from native MuJoCo was 55.35 mm. The engines use different solvers. The [interactive report](https://lhemerly.github.io/anySim/) shows speed and trajectory differences together. The [external engine adapters](benchmarks/README.md) remain isolated from the Blood and Vulkan simulator.
+### GPU throughput
 
-![Four independent quadrupeds rendered from the simulated body poses](results/walkers.png)
+On a [Tesla T4 on Colab](benchmarks/colab/REPORT.md), each rollout advanced 4,096 worlds for 128 steps. The video compares median world-steps per second over nine runs with the fastest other primary configuration for each task.
+
+| Task | anySim | Baseline | Baseline rate | Throughput ratio |
+| --- | ---: | --- | ---: | ---: |
+| Cart balance | 27,382,173 | MuJoCo Warp | 4,239,751 | **6.46×** |
+| Quadruped gait | 4,980,756 | Genesis performance mode | 327,000 | **15.23×** |
+
+On a Radeon RX 6600 XT, [1,048,576 articulated walkers](results/scale/pace.json) completed 594 steps each in 79.4 seconds of timed wall time. This separate scale run used a hand-designed feedback gait, with no falls, resets or reported numerical faults.
+
+Throughput depends on batch size and solver. In the [Radeon comparison](benchmarks/REPORT.md), native MuJoCo led at one world and anySim reached 7.84 million world-steps/s on the 4,096-world gait. See [measurement conditions](docs/benchmarks.md) and the [full results](https://lhemerly.github.io/anySim/#results) for solver settings, physics checks and all seven environments. The [benchmarks](benchmarks/README.md) keep external engine adapters separate from the native simulator.
 
 ## Run it
 

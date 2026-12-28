@@ -1,0 +1,108 @@
+namespace bloodshot.anysim_intro
+
+priv fn rails(mut s:bloodshot.Stage,x:f32,y:f32,w:f32) {
+    flat(mut s,x-w*0.50,y,w,3.5,STEEL)
+    flat(mut s,x-w*0.50,y+3.5,w,4.0,BLUE)
+    for n in 0..21 {
+        let xx = x-w*0.48+w*0.048*n.to_f32()
+        flat(mut s,xx,y+7.5,1.0,if n%5==0 {10.0} else {4.0},STEEL)
+    }
+}
+priv fn carriage(mut s:bloodshot.Stage,base:ui.canvas.Pt,tip:ui.canvas.Pt,k:f32,hue:ui.Color) {
+    let w = k*0.16
+    let h = k*0.070
+    let a = shift(base,-w,-h)
+    let b = shift(base,w,-h)
+    let c = shift(base,w,h)
+    let d = shift(base,-w,h)
+    for side in [-0.72f32,0.72] {
+        let wheel = shift(base,w*side,h*1.07)
+        axle(mut s,wheel,0.046*k,STEEL)
+    }
+    blend(mut s,a,b,c,d,ink(hue,LITE,0.22),ink(hue,DARK,0.42))
+    beam(mut s,a,b,1.5,LITE)
+    pipe(mut s,tip,base,0.022*k,STEEL)
+    disc(mut s,base,h*0.91,DARK)
+    axle(mut s,base,h*0.77,STEEL)
+    radial(mut s,tip,k*0.036,k*0.036,LITE,hue,20,0.29)
+}
+
+priv fn experiment(r:Takes,mut s:bloodshot.Stage,mut v:ui.View<bloodshot.PreviewMsg>,frame:f32,i:u64) {
+    let trained = i==1
+    let x = 253.0+454.0*i.to_f32()
+    let y = 373.0
+    let v0 = std.num.clamp<f32>(frame,0.0,499.999)
+    let j = (501*i+v0.to_u64())*24
+    let u = v0-std.f32.floor(v0)
+    let pos = mix(r.pole[j],r.pole[j+24],u)
+    let theta = mix(r.pole[j+1],r.pole[j+25],u)
+    let elapsed = (0.5+mix(r.pole[j+2],r.pole[j+26],u)).to_u64()
+    let failed = !trained && elapsed>=50
+    let done = trained && elapsed>=500
+    let hue = if failed {ORANGE} else if done {MINT} else if trained {COOL} else {AMBER}
+    let k = 181.0
+    let base = pt(x+k*pos,y)
+    let tip = shift(base,k*std.f32.sin(theta),-k*std.f32.cos(theta))
+    let high = shift(base,0.0,-1.12*k)
+    let low = shift(high,-42.95,0.0)
+    let upper = shift(high,42.95,0.0)
+    let edge = if failed {AMBER} else {STEEL}
+    blend(mut s,low,upper,base,base,hue.with_alpha(0.15),hue.with_alpha(0.02))
+    for a in [low,upper] {
+        for n in 0..17 {
+            beam(mut s,along(a,base,n.to_f32()/17.0),along(a,base,(n.to_f32()+0.64)/17.0),1.45,edge)
+        }
+    }
+    let shown = (std.f32.abs(theta)*3600.0/CYCLE+0.5).to_u64()
+    let whole = shown/10
+    let fract = shown%10
+    label(mut s,mut v,"theta$i","$whole.$fract°",x-156.0,189.0,24.0,hue)
+    label(mut s,mut v,"tilt$i","TILT",x-155.0,222.0,12.0,MUTED)
+    rails(mut s,x,y+k*0.121,352.0)
+    carriage(mut s,base,tip,k,hue)
+    let title = if trained {"PPO policy"} else {"No control"}
+    let progress = if failed {"Stopped at 50"} else if done {"Full 500 steps"} else {"Step $elapsed"}
+    strong(mut s,mut v,"who$i",title,x-174.0,435.0,23.0,LITE)
+    plain(mut s,mut v,"outcome$i",progress,x+35.0,441.0,17.0,hue)
+    flat(mut s,x-173.0,480.0,346.0,3.0,BLUE)
+    flat(mut s,x-173.0,480.0,346.0*elapsed.to_f32()/500.0,3.0,hue)
+}
+priv fn balance(r:Takes,mut s:bloodshot.Stage,mut v:ui.View<bloodshot.PreviewMsg>,t:f32) {
+    backdrop(mut s,487.0,212.0,BLUE)
+    chapter(mut s,mut v,"05   /   REINFORCEMENT LEARNING",t,11.6)
+    strong(mut s,mut v,"pole","Keep the pole upright",42.0,68.0,36.0,LITE)
+    label(mut s,mut v,"limit","ANGLE LIMIT    12°",744.0,87.0,15.0,MUTED)
+    flat(mut s,480.0,155.0,1.0,331.0,BLUE)
+    let frame = 50.0*sat((t-0.27)/6.58)+450.0*sat((t-7.01)/3.90)
+    experiment(r,mut s,mut v,frame,0)
+    experiment(r,mut s,mut v,frame,1)
+}
+
+priv fn meter(mut s:bloodshot.Stage,x:f32,y:f32,w:f32,h:f32,u:f32,amount:f32,c:ui.Color) {
+    flat(mut s,x,y,w,h,NIGHT)
+    let right = x+w*u*amount
+    if right>x+0.12 {
+        blend(mut s,pt(x,y),pt(right,y),pt(right,y+h),pt(x,y+h),c,ink(c,DARK,0.25))
+        flat(mut s,right-1.0,y,1.3,h,WHITE)
+    }
+}
+priv fn test_set(mut s:bloodshot.Stage,mut v:ui.View<bloodshot.PreviewMsg>,t:f32) {
+    backdrop(mut s,743.0,141.0,BLUE)
+    chapter(mut s,mut v,"05   /   CARTPOLE EVALUATION",t,6.4)
+    let enter = sweep(t,0.0,0.89)
+    strong(mut s,mut v,"size","65,536",42.0,76.0-10.0*enter,62.0,AMBER)
+    strong(mut s,mut v,"held","fresh starts",272.0,96.0,35.0,LITE)
+    label(mut s,mut v,"units","MEAN EPISODE LENGTH    /    STEPS",44.0,185.0,14.0,MUTED)
+    let a = sweep(t,0.88,0.88)
+    let b = sweep(t,2.42,2.31)
+    meter(mut s,236.0,242.0,545.0,33.0,a,39.70735/500.0,AMBER)
+    meter(mut s,236.0,325.0,545.0,33.0,b,1.0,COOL)
+    strong(mut s,mut v,"baseline","No control",43.0,240.0,23.0,LITE)
+    strong(mut s,mut v,"ppo","PPO policy",43.0,323.0,23.0,LITE)
+    label(mut s,mut v,"zero","39.71",818.0,242.0,24.0,AMBER.with_alpha(a))
+    label(mut s,mut v,"score","500",818.0,325.0,24.0,COOL.with_alpha(b))
+    flat(mut s,43.0,408.0,868.0,1.0,BLUE)
+    let win = sweep(t,4.21,0.74)
+    plain(mut s,mut v,"finished","All 65,536 runs reached the limit.",43.0,431.0,22.0,MINT.with_alpha(win))
+    label(mut s,mut v,"seed","ONE POLICY   /   SEED 42",722.0,440.0,13.0,MUTED)
+}

@@ -31,6 +31,7 @@ const icon = (name) =>
     ? '<svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true">' + icons[name] + '</svg>'
     : ''
 const descriptions = {
+  gait: 'Eight motors move the hips and knees in response to the robot’s state.',
   cart: 'A cart carries a 0.1 kg upright pole under a recorded sinusoidal force.',
   arm: 'Two hinged capsules swing under a changing torque on the second joint.',
   drop: 'A 1 kg sphere falls from about 0.70 m and hits the ground.',
@@ -101,6 +102,7 @@ function drawControls() {
     (state.playing ? 'M4 3h4v14H4zm8 0h4v14h-4z' : 'M5 2v16l13-8z') +
     '"/></svg>'
   $('ghost').setAttribute('aria-pressed', state.ghost)
+  $('peer').hidden = !state.ghost
   $('gap').hidden = !state.ghost
 }
 
@@ -153,7 +155,7 @@ function compare() {
     : 'Median of 9 runs · ' + worldLabel(batch)
   $('full').href = route() + 'dashboard.html#scene=' + scene + '&worlds=' + batch
   $('explain').textContent =
-    worldLabel(4096) +
+    worldLabel(batch) +
     ' · ' +
     bodies +
     (bodies === 1 ? ' body' : ' bodies') +
@@ -161,16 +163,29 @@ function compare() {
     (frames - 1) +
     ' steps'
   $('caption').textContent =
-    scene === 'gait'
+    accuracy && scene === 'gait'
       ? 'The torso traveled ' +
         fmt(Math.abs(ref.root) * 100, 2) +
         ' cm in anySim and ' +
         fmt(Math.abs(quality.mujoco.root) * 100, 2) +
         ' cm in native MuJoCo.'
       : descriptions[scene]
-  $('rms').textContent = diff(ref.rms) + ' mm'
-  $('peak').textContent = diff(ref.peak) + ' mm'
-  $('rotation').textContent = diff(ref.angle) + '°'
+  const run = rates.anysim[batch]
+  const metrics = accuracy
+    ? [
+        ['Position RMS', diff(ref.rms) + ' mm'],
+        ['Peak difference', diff(ref.peak) + ' mm'],
+        ['Rotation RMS', diff(ref.angle) + '°'],
+      ]
+    : [
+        ['World-steps', fmt(batch * (frames - 1))],
+        ['Rollout time', fmt(run.ms, run.ms < 1 ? 3 : 2) + ' ms'],
+        ['Timed runs', '9'],
+      ]
+  metrics.forEach(([label, value], i) => {
+    $('metric' + (i + 1)).textContent = label
+    $('stat' + (i + 1)).textContent = value
+  })
   $('batchNote').textContent =
     gpu === 't4'
       ? 'The T4 has peer measurements only at 4,096 worlds.'
@@ -184,35 +199,65 @@ function table() {
   $('columns').innerHTML =
     '<tr><th>Environment</th>' +
     engines.map((e) => '<th>' + title[e] + '</th>').join('') +
-    '<th>Ratio</th><th>RMS (mm)</th></tr>'
+    '<th>Ratio</th>' +
+    (state.accuracy ? '<th>RMS (mm)</th>' : '') +
+    '</tr>'
   $('rows').replaceChildren()
+  $('ratios').hidden = state.accuracy
+  $('differences').hidden = !state.accuracy
+  $('multiples').replaceChildren()
+  const ratios = scenes.map((s) => {
+    const rates = engines.map((e) => active.scenes[s].rates[e][4096].rate)
+    const best = Math.max(...rates.slice(1))
+    return { rates, ratio: rates[0] / best, peer: engines[rates.indexOf(best, 1)] }
+  })
+  const maximum = Math.max(...ratios.map((r) => r.ratio))
   scenes.forEach((s, i) => {
     const entry = active.scenes[s]
-    const rates = engines.map((e) => entry.rates[e][4096].rate)
-    const ratio = rates[0] / Math.max(...rates.slice(1))
+    const { rates, ratio, peer } = ratios[i]
+    const sceneTitle = state.groups.scene.options[i].name
     const row = document.createElement('tr')
     row.classList.toggle('active', s === state.scene)
     row.innerHTML =
       '<td><button type="button">' +
-      state.groups.scene.options[i].name +
+      sceneTitle +
       '</button></td>' +
       rates.map((n) => '<td>' + fmt(n) + '</td>').join('') +
       '<td>' +
       fmt(ratio, 2) +
-      '×</td><td>' +
-      diff(entry.quality.anysim.rms) +
-      '</td>'
-    row.querySelector('button').onclick = () => {
+      '×</td>' +
+      (state.accuracy ? '<td>' + diff(entry.quality.anysim.rms) + '</td>' : '')
+    const selectScene = () => {
       if (state.accuracy) press('chart', 0)
       if (state.batch !== 4096) press('batch', 3)
       press('scene', i)
       $('scene').children[i].focus({ preventScroll: true })
       $('explorer').scrollIntoView({ block: 'start' })
     }
+    row.querySelector('button').onclick = selectScene
     $('rows').append(row)
+    const jump = document.createElement('button')
+    jump.type = 'button'
+    jump.title = sceneTitle + ' vs ' + title[peer] + ' at 4,096 worlds'
+    jump.setAttribute('aria-label', jump.title + ' · ' + fmt(ratio, 2) + '×')
+    jump.classList.toggle('active', s === state.scene && state.batch === 4096)
+    jump.innerHTML =
+      '<span>' +
+      sceneTitle +
+      '</span><i><b style="width:' +
+      (100 * ratio) / maximum +
+      '%"></b></i><span>' +
+      title[peer] +
+      '</span><strong>' +
+      fmt(ratio, 2) +
+      '×</strong>'
+    jump.onclick = selectScene
+    $('multiples').append(jump)
   })
   $('tableNote').textContent =
-    'Ratio compares anySim with the fastest other entry. RMS measures anySim position differences from native MuJoCo. * ' +
+    'Ratio compares anySim with the fastest other entry. ' +
+    (state.accuracy ? 'RMS measures anySim position differences from native MuJoCo. ' : '') +
+    '* ' +
     (state.gpu === 't4'
       ? 'Warp uses deterministic reductions on the stack and both quadruped tasks.'
       : 'The two quadruped tasks use fixed-order reductions in MJX.')
@@ -319,14 +364,16 @@ function show(t, draw = true) {
   const n = sceneData.frames - 1
   $('timeline').style.setProperty('--progress', (t / n) * 100 + '%')
   $('time').textContent = (t / 60).toFixed(2) + ' / ' + (n / 60).toFixed(2) + ' s'
-  const v = t ? sceneData.rms[t - 1] : 0
-  const needle = $('needle')
-  needle.setAttribute('transform', 'translate(' + (L + ((R - L) * t) / n) + ' 0)')
-  needle.querySelector('circle').setAttribute('cy', Y - ((Y - 13) * v) / (1.1 * Math.max(...sceneData.rms)))
-  $('trajectory').title = 'Frame ' + t + ' · ' + diff(v) + ' mm RMS'
+  if (state.accuracy) {
+    const v = t ? sceneData.rms[t - 1] : 0
+    const needle = $('needle')
+    needle.setAttribute('transform', 'translate(' + (L + ((R - L) * t) / n) + ' 0)')
+    needle.querySelector('circle').setAttribute('cy', Y - ((Y - 13) * v) / (1.1 * Math.max(...sceneData.rms)))
+    $('trajectory').title = 'Frame ' + t + ' · ' + diff(v) + ' mm RMS'
+  }
   if (record) {
     if (draw) player.frame(t)
-    $('gap').textContent = 'Δ ' + diff(player.gap()) + ' mm'
+    if (state.ghost) $('gap').textContent = 'Δ ' + diff(player.gap()) + ' mm'
   }
 }
 function animate(now) {
@@ -340,7 +387,8 @@ function clock() {
   cancelAnimationFrame(animation)
   stamp = 0
   phase = frame
-  if (record && state.playing && visible && !document.hidden) animation = requestAnimationFrame(animate)
+  if (record && state.playing && visible && !document.hidden && $('tour').paused)
+    animation = requestAnimationFrame(animate)
 }
 function repaint() {
   if (record) {
@@ -396,6 +444,7 @@ function refresh() {
   history.replaceState(null, '', link)
 }
 function press(group, i = 0) {
+  if (group === 'play' && !state.playing) $('tour').pause()
   const previous = state
   state = app.press(group, i)
   if (['device', 'scene', 'batch', 'chart'].includes(group)) refresh()
@@ -429,17 +478,16 @@ async function start() {
   )
   if (b >= 0) app.press('batch', b)
   state = app.state
-  for (const k of ['batch', 'peer', 'rate', 'probe'])
-    $(k).onchange = (e) => press(k, e.target.selectedIndex)
+  for (const k of ['batch', 'peer', 'rate', 'probe']) $(k).onchange = (e) => press(k, e.target.selectedIndex)
   for (const k of ['play', 'ghost']) $(k).onclick = () => press(k)
   $('timeline').oninput = (e) => seek(Number(e.target.value))
   $('trajectory').onclick = (e) => {
     const rect = $('trajectory').querySelector('svg').getBoundingClientRect()
-    seek(
-      Math.round(((((e.clientX - rect.left) / rect.width) * 508 - L) / (R - L)) * (sceneData.frames - 1)),
-    )
+    seek(Math.round(((((e.clientX - rect.left) / rect.width) * 508 - L) / (R - L)) * (sceneData.frames - 1)))
   }
   $('reset').onclick = player.reset
+  $('tour').addEventListener('play', clock)
+  $('tour').addEventListener('pause', clock)
   document.addEventListener('visibilitychange', clock)
   new IntersectionObserver(([entry]) => {
     visible = entry.isIntersecting
@@ -447,13 +495,16 @@ async function start() {
   }).observe($('player'))
   $('status').hidden = true
   $('explorer').hidden = false
+  $('reports').hidden = false
   refresh()
+  if (['#film', '#speedups'].includes(location.hash)) $('film').scrollIntoView({ block: 'center' })
   await load()
 }
 start().catch((e) => {
   console.error(e)
   $('status').hidden = false
   $('explorer').hidden = true
+  $('reports').hidden = true
   $('statusText').textContent =
     'The interactive view could not load. The measurements are also available below.'
 })

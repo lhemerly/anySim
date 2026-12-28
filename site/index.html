@@ -9,11 +9,14 @@
       content="Compare measured throughput and motion from anySim, MuJoCo and Genesis across seven physics environments. Replay recorded body poses from a Tesla T4 and Radeon RX 6600 XT."
     />
     <meta name="theme-color" content="#f7f8f9" />
+    <meta property="og:image" content="https://lhemerly.github.io/anySim/media/poster.jpg" />
+    <meta property="og:image:alt" content="An anySim quadruped walking on a grid" />
     <link rel="icon" href="logo.svg" type="image/svg+xml" />
     <link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="host/surface.wasm" as="fetch" crossorigin />
     <link rel="stylesheet" href="style.css" />
     <script type="module" src="app.mjs"></script>
+    <script type="module" src="film.mjs"></script>
   </head>
   <body>
     <a href="#explorer" class="skip">Skip to interactive results</a>
@@ -22,6 +25,13 @@
         <a class="brand" href="./"><img src="logo.svg" alt="" width="33" height="33" />anySim</a>
         <span class="stack">Blood <span>+</span> Vulkan</span>
         <nav aria-label="Site">
+          <a href="#film" class="watch">
+            <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+              <circle cx="10" cy="10" r="10" fill="currentColor" />
+              <path d="M8 5.8v8.4l6.4-4.2z" fill="white" />
+            </svg>
+            Video <span>1:42</span>
+          </a>
           <a href="#results">Results</a>
           <a href="#method">Method</a>
           <a class="github" href="https://github.com/lhemerly/anySim"
@@ -113,9 +123,7 @@
                 ><span>worlds</span></label
               >
             </div>
-            <div class="metric" aria-live="polite">
-              <strong id="value">—</strong><span id="unit"></span>
-            </div>
+            <div class="metric" aria-live="polite"><strong id="value">—</strong><span id="unit"></span></div>
             <p id="ratio"></p>
             <div id="bars" aria-label="Backend measurements" role="list"></div>
             <div class="line foot">
@@ -129,10 +137,54 @@
             <h3 id="explain"></h3>
             <p id="caption"></p>
           </div>
-          <div><span>Position RMS</span><strong id="rms"></strong></div>
-          <div><span>Peak difference</span><strong id="peak"></strong></div>
-          <div><span>Rotation RMS</span><strong id="rotation"></strong></div>
+          <div><span id="metric1"></span><strong id="stat1"></strong></div>
+          <div><span id="metric2"></span><strong id="stat2"></strong></div>
+          <div><span id="metric3"></span><strong id="stat3"></strong></div>
         </div>
+      </div>
+      <section id="film" class="panel" aria-labelledby="filmTitle">
+        <div class="screen">
+          <video
+            id="tour"
+            controls
+            playsinline
+            preload="none"
+            width="1920"
+            height="1080"
+            poster="media/poster.jpg"
+            src="media/anysim.mp4"
+            aria-labelledby="filmTitle"
+          >
+            <track kind="captions" src="media/anysim.en.vtt" srclang="en" label="English" />
+            <a href="media/anysim.mp4">Open the video</a>
+          </video>
+        </div>
+        <div class="film-copy">
+          <span class="film-kicker">Video tour <b>·</b> 1:42</span>
+          <h2 id="filmTitle">Physics in parallel</h2>
+          <p>Watch anySim run independent worlds, choose a push and balance a pole with a trained policy.</p>
+          <div class="chapters" role="group" aria-label="Play a chapter" hidden>
+            <button type="button" data-at="0"><span>0:00</span>Parallel worlds</button>
+            <button type="button" data-at="13.8"><span>0:14</span>Robot control and cameras</button>
+            <button type="button" data-at="36.6"><span>0:37</span>Planning a push</button>
+            <button type="button" data-at="51.6"><span>0:52</span>Learning to balance</button>
+            <button type="button" data-at="69.6"><span>1:10</span>A million walkers</button>
+            <button type="button" data-at="81" id="speedups">
+              <span>1:21</span>Tesla T4 speedups
+              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                <path d="M3 1v14l11-7z" />
+              </svg>
+            </button>
+          </div>
+          <p class="film-links">
+            <a href="media/anysim.mp4" download>Download MP4</a>
+            <a href="https://github.com/lhemerly/anySim/tree/main/film"
+              >Bloodshot source &amp; transcript ↗</a
+            >
+          </p>
+        </div>
+      </section>
+      <div id="reports" hidden>
         <div class="trends">
           <section class="panel">
             <h2>Batch scaling</h2>
@@ -140,7 +192,12 @@
             <div class="trend" id="scaling"></div>
             <p id="batchNote"></p>
           </section>
-          <section class="panel">
+          <section class="panel" id="ratios">
+            <h2>Speedup by environment</h2>
+            <p>anySim vs the fastest listed alternative at 4,096 worlds</p>
+            <div id="multiples"></div>
+          </section>
+          <section class="panel" id="differences" hidden>
             <h2>Motion difference</h2>
             <p>Position RMS vs native MuJoCo in millimeters</p>
             <div class="trend" id="trajectory"></div>
@@ -179,16 +236,15 @@
           <div>
             <h3>Synchronized timing</h3>
             <p>
-              Rates use the median of nine rollouts after three warmups. They include dispatch and
-              completion waits. Compilation, probe capture, rendering and policy training are excluded.
+              Rates use the median of nine rollouts after three warmups. They include dispatch and completion
+              waits. Compilation, probe capture, rendering and policy training are excluded.
             </p>
           </div>
           <div>
             <h3>Different solvers</h3>
             <p>
-              anySim uses projected impulses and can fuse several control steps in one dispatch. Position
-              RMS compares all moving bodies with native FP64 MuJoCo. A faster run can produce different
-              motion.
+              anySim uses projected impulses and can fuse several control steps in one dispatch. Position RMS
+              compares all moving bodies with native FP64 MuJoCo. A faster run can produce different motion.
             </p>
           </div>
         </div>
@@ -196,20 +252,19 @@
           <summary>Hardware and solver settings</summary>
           <div class="notes">
             <p>
-              <b>Tesla T4</b> · Google Colab, 15 GiB, two logical Xeon processors. The comparison uses
-              MuJoCo Warp and Genesis on CUDA. The three multi-contact Warp cases use deterministic
-              reductions. The unordered gait reached 441,933 world-steps/s, with at least one endpoint
-              difference of 10⁻⁴ or greater in 3,675 worlds.
+              <b>Tesla T4</b> · Google Colab, 15 GiB, two logical Xeon processors. The comparison uses MuJoCo
+              Warp and Genesis on CUDA. The three multi-contact Warp cases use deterministic reductions. The
+              unordered gait reached 441,933 world-steps/s, with at least one endpoint difference of 10⁻⁴ or
+              greater in 3,675 worlds.
               <a href="https://github.com/lhemerly/anySim/blob/main/benchmarks/colab/results/diagnostics.md"
                 >Ordering controls ↗</a
               >
             </p>
             <p>
               <b>Radeon RX 6600 XT</b> · Shared desktop, 8 GiB, six i7-8700K cores. MJX/JAX and Genesis ran
-              under ROCm compatibility settings. The two MJX quadruped rows use a fixed addition order to
-              pass endpoint checks.
-              <a
-                href="https://github.com/lhemerly/anySim/blob/main/benchmarks/README.md#mjx-on-the-quadruped"
+              under ROCm compatibility settings. The two MJX quadruped rows use a fixed addition order to pass
+              endpoint checks.
+              <a href="https://github.com/lhemerly/anySim/blob/main/benchmarks/README.md#mjx-on-the-quadruped"
                 >Compiler details ↗</a
               >
             </p>
@@ -220,9 +275,9 @@
           <div class="notes">
             <p>
               The browser replays saved 4,096-world runs. Each frame uses measured body centers and
-              orientations. The player shows one world, including the option to jump to the largest
-              difference between anySim and native MuJoCo. The gap is the largest distance between
-              corresponding body centers in the selected pair at that frame.
+              orientations. The player shows one world, including the option to jump to the largest difference
+              between anySim and native MuJoCo. The gap is the largest distance between corresponding body
+              centers in the selected pair at that frame.
             </p>
             <p>
               The simulator runs natively in Blood and Vulkan. Blood’s

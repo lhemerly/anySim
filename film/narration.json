@@ -1,0 +1,15 @@
+[
+  "One shot. Change the starting velocity just a little, and the balls scatter differently.",
+  "With Any Sim, all those worlds can run at once. Blood sets up the scene. Vulkan advances the physics on your G P U.",
+  "Take this robot. Eight motors drive its hips and knees. At each step, it gets a reward for walking at the target speed.",
+  "The simulator can read the state, apply a control, score the result, and reset a fallen robot, all on the same chip.",
+  "An agent can also see the scene in three ways. Color, distance from the camera, and a separate label for each object.",
+  "Now freeze the scene just before a push. From that exact state, the planner tries sixty-four actions in parallel, looking thirty-two steps ahead.",
+  "It takes the first step of the best plan. Then it plans again, until the box reaches the target.",
+  "For reinforcement learning, watch the angle of these poles. With no control, the pole on the left tips past the limit. On the right, a policy trained with P P O keeps it balanced.",
+  "On more than sixty-five thousand fresh starts, this policy reached the full five hundred steps every time.",
+  "How many robots fit on one G P U? In a separate test, one Radeon ran over a million walkers, each taking five hundred and ninety-four steps with a hand-coded gait.",
+  "On a Tesla T four, we tested four thousand and ninety-six worlds at once.",
+  "For cart balance, Any Sim delivered over six times the throughput of Moo Joe Co Warp.",
+  "For the walking robot, it ran over fifteen times as many steps per second as Genesis in performance mode."
+]

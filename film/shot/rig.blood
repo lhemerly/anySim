@@ -1,0 +1,162 @@
+/// Orthographic camera. Project each captured body using its own XYZW orientation.
+namespace bloodshot.anysim_intro
+
+@derive(Copy)
+priv struct Lens {
+    x: f32, y: f32, k: f32
+    ca: f32, sa: f32, ct: f32, st: f32
+    ox: f32, oy:f32
+}
+@derive(Copy)
+priv struct Cue {
+    i:u64, stride:u64, t:f32, first:bool = false
+}
+priv fn cam(x:f32,y:f32,k:f32,yaw:f32,pitch:f32,ox:f32,oy:f32) -> Lens {
+    Lens { x,y,k, ca:std.f32.cos(yaw), sa:std.f32.sin(yaw),
+           ct:std.f32.cos(pitch), st:std.f32.sin(pitch), ox,oy }
+}
+priv fn project(c:Lens,x:f32,y:f32,z:f32) -> ui.canvas.Pt {
+    let dx = x-c.ox
+    let dy = y-c.oy
+    pt(c.x+c.k*(dx*c.ca+dy*c.sa),c.y+c.k*(c.st*(dx*c.sa-dy*c.ca)-z*c.ct))
+}
+priv fn walk_time(f:f32,w:u64) -> Cue {
+    let v = std.num.clamp<f32>(f,0.0,592.999)
+    Cue { i:(v.to_u64()*24+w)*73, stride:24*73, t:v-std.f32.floor(v) }
+}
+priv fn readout(d:[f32],a:Cue,j:u64) -> f32 {
+    mix(d[a.i+j],d[a.i+a.stride+j],a.t)
+}
+priv fn mount(d:[f32],a:Cue,c:Lens,b:u64,x:f32,y:f32,z:f32) -> ui.canvas.Pt {
+    let k = b*7
+    let j = if a.first { k+4 } else { k+3 }
+    let u = readout(d,a,j)
+    let v = readout(d,a,j+1)
+    let w = readout(d,a,j+2)
+    let h = readout(d,a,if a.first { k+3 } else { k+6 })
+    let f = 2.0/(u*u+v*v+w*w+h*h)
+    let tx = f*(v*z-w*y)
+    let ty = f*(w*x-u*z)
+    let tz = f*(u*y-v*x)
+    project(c,readout(d,a,k)+x+h*tx+v*tz-w*ty,readout(d,a,k+1)+y+h*ty+w*tx-u*tz,
+        readout(d,a,k+2)+z+h*tz+u*ty-v*tx)
+}
+
+priv fn track(mut s:bloodshot.Stage,c:Lens) {
+    let x = std.f32.floor(4.0*c.ox)*0.25
+    let y = std.f32.floor(4.0*c.oy)*0.25
+    radial(mut s,pt(c.x,c.y),339.0,119.0,BLUE.with_alpha(0.35),BLUE.with_alpha(0.0),54,0.0)
+    for j in 0..2 {
+        for i in 0..11 {
+            let u = i.to_f32()*0.25-1.25
+            let b = sat(1.0-std.f32.abs(u)*0.86)
+            if b>0.0 {
+                let start = if j==0 { project(c,x+u,y-1.04,0.0) } else { project(c,x-1.04,y+u,0.0) }
+                let end = if j==0 { project(c,x+u,y+1.04,0.0) } else { project(c,x+1.04,y+u,0.0) }
+                let p = start
+                for n in 1..16 {
+                    let q = along(start,end,n.to_f32()/15.0)
+                    let mid = along(p,q,0.5)
+                    let dx = (mid.x-c.x)/328.0
+                    let dy = (mid.y-c.y)/130.0
+                    let fade = sat(1.0-dx*dx-dy*dy)
+                    if fade>0.0 { beam(mut s,p,q,0.94,STEEL.with_alpha(0.30*fade)) }
+                    p = q
+                }
+            }
+        }
+    }
+    radial(mut s,pt(c.x,c.y),0.46*c.k,0.22*c.k,DARK.with_alpha(0.92),DARK.with_alpha(0.0),44,0.0)
+}
+priv fn axle(mut s:bloodshot.Stage,p:ui.canvas.Pt,r:f32,c:ui.Color) {
+    radial(mut s,p,r,r,ink(c,WHITE,0.11),ink(c,DARK,0.6),24,0.31)
+    disc(mut s,p,r*0.65,DARK)
+    radial(mut s,p,r*0.47,r*0.47,WHITE,STEEL,16,0.41)
+    disc(mut s,p,r*0.21,NIGHT)
+}
+priv fn pipe(mut s:bloodshot.Stage,p:ui.canvas.Pt,q:ui.canvas.Pt,r:f32,col:ui.Color) {
+    let dx = q.x-p.x
+    let dy = q.y-p.y
+    let d = std.f32.sqrt(dx*dx+dy*dy)
+    if d<0.1 { return }
+    let nx = -dy*r/d
+    let ny = dx*r/d
+    let a = shift(p,nx,ny)
+    let b = shift(q,nx,ny)
+    let c = shift(p,0.35*nx,0.35*ny)
+    let e = shift(q,0.35*nx,0.35*ny)
+    let end = ink(col,DARK,0.77)
+    let glint = ink(col,WHITE,0.33)
+    blend(mut s,a,b,e,c,ink(col,DARK,0.29),glint)
+    blend(mut s,c,e,q,p,glint,col)
+    blend(mut s,p,q,shift(q,-nx,-ny),shift(p,-nx,-ny),col,end)
+    beam(mut s,along(a,b,0.73),along(shift(p,-nx,-ny),shift(q,-nx,-ny),0.73),r*0.18,DARK.with_alpha(0.68))
+}
+priv fn limb(mut s:bloodshot.Stage,d:[f32],a:Cue,c:Lens,i:u64,col:ui.Color,tiny:bool) {
+    let b = 1+i*2
+    let hip = mount(d,a,c,b,0.0,0.0,0.12)
+    let knee = along(mount(d,a,c,b,0.0,0.0,-0.12),mount(d,a,c,b+1,0.0,0.0,0.12),0.5)
+    let toe = mount(d,a,c,b+1,0.0,0.0,-0.12)
+    let r = 0.045*c.k
+    let rear = i%2==1
+    let part = if rear { ink(col,DARK,0.49) } else { col }
+    if tiny {
+        let tone = part
+        let k = r*1.77
+        beam(mut s,hip,knee,k,tone)
+        beam(mut s,knee,toe,k,STEEL)
+        disc(mut s,knee,k*0.57,tone)
+        disc(mut s,toe,k*0.61,tone)
+        return
+    }
+    let z = readout(d,a,(b+1)*7+2)
+    let shadow = shift(toe,0.0,c.k*(z-0.12)*c.ct)
+    radial(mut s,shadow,r*2.4,r*0.95,DARK.with_alpha(0.95),DARK.with_alpha(0.0),20,0.0)
+    let iron = if rear { BLUE } else { STEEL }
+    pipe(mut s,knee,toe,r,iron)
+    radial(mut s,toe,r,r,iron,DARK,22,0.25)
+    pipe(mut s,hip,knee,r,part)
+    axle(mut s,knee,r*1.10,iron)
+    axle(mut s,hip,r*1.13,part)
+}
+priv fn machine(mut s:bloodshot.Stage,d:[f32],a:Cue,c:Lens,col:ui.Color,tiny:bool) {
+    limb(mut s,d,a,c,1,col,tiny)
+    limb(mut s,d,a,c,3,col,tiny)
+    let h = mount(d,a,c,0,-0.31,-0.16,0.07)
+    let i = mount(d,a,c,0,0.31,-0.16,0.07)
+    let j = mount(d,a,c,0,0.31,0.16,0.07)
+    let k = mount(d,a,c,0,-0.31,0.16,0.07)
+    let l = mount(d,a,c,0,-0.31,-0.16,-0.07)
+    let m = mount(d,a,c,0,0.31,-0.16,-0.07)
+    let n = mount(d,a,c,0,0.31,0.16,-0.07)
+    blend(mut s,h,i,m,l,col,ink(col,DARK,0.48))
+    blend(mut s,i,j,n,m,ink(col,DARK,0.38),ink(col,DARK,0.74))
+    blend(mut s,h,i,j,k,ink(col,WHITE,0.12),ink(col,WHITE,0.28))
+    if !tiny {
+        beam(mut s,h,i,1.6,AMBER)
+        beam(mut s,along(i,m,0.46),along(j,n,0.46),0.041*c.k,DARK)
+        for pos in [0.20f32,0.80] {
+            let p = along(along(i,m,0.46),along(j,n,0.46),pos)
+            disc(mut s,p,0.012*c.k,COOL)
+            radial(mut s,p,0.034*c.k,0.034*c.k,COOL.with_alpha(0.58),COOL.with_alpha(0.0),18,0.0)
+        }
+        let aa = along(h,i,0.25)
+        let bb = along(h,i,0.72)
+        let cc = along(k,j,0.72)
+        let dd = along(k,j,0.25)
+        blend(mut s,along(aa,dd,0.15),along(bb,cc,0.15),along(bb,cc,0.85),along(aa,dd,0.85),NIGHT,BLUE)
+        for idx in 0..6 {
+            let r = 0.12+idx.to_f32()*0.146
+            let f = along(aa,bb,r)
+            let g = along(dd,cc,r)
+            beam(mut s,along(f,g,0.28),along(f,g,0.72),0.011*c.k,STEEL)
+        }
+        for row in [0.29f32,0.36,0.43,0.50,0.57,0.64,0.71] {
+            let p = along(h,i,row)
+            let q = along(l,m,row)
+            beam(mut s,along(p,q,0.40),along(p,q,0.70),0.012*c.k,ink(col,DARK,0.70))
+        }
+    }
+    limb(mut s,d,a,c,0,col,tiny)
+    limb(mut s,d,a,c,2,col,tiny)
+}

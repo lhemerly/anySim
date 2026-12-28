@@ -1,0 +1,98 @@
+namespace bloodshot.anysim_intro
+
+priv fn follow(d:[f32],a:Cue,x:f32,y:f32,k:f32,yaw:f32,tilt:f32) -> Lens {
+    cam(x,y,k,yaw,tilt,readout(d,a,0),readout(d,a,1))
+}
+
+priv fn trace_line(mut s:bloodshot.Stage,d:[f32],f:f32,j:u64,x:f32,y:f32,w:f32,h:f32,color:ui.Color) {
+    let a = pt(x,y)
+    for k in 0..91 {
+        let t = f-90.0+k.to_f32()
+        if t>=0.0 {
+            let q = readout(d,walk_time(t,0),j)
+            let b = pt(x+k.to_f32()*w/90.0,y-h*sat(q/1.4))
+            if t>=1.0 && k>0 { beam(mut s,a,b,2.0,color) }
+            a = b
+        }
+    }
+    disc(mut s,a,3.5,color)
+}
+
+priv fn motors(r:Takes,mut s:bloodshot.Stage,mut v:ui.View<bloodshot.PreviewMsg>,t:f32) {
+    let f = t*16.0
+    let a = walk_time(f,0)
+    let side = sat(t/7.8)
+    let yaw = 0.83-0.56*side
+    let c = follow(r.walk,a,661.0,388.0,428.0-19.0*side,yaw,0.47-0.21*side)
+    backdrop(mut s,c.x,254.0,BLUE)
+    chapter(mut s,mut v,"02   /   QUADRUPED",t,7.8)
+    track(mut s,c)
+    machine(mut s,r.walk,a,c,ORANGE,false)
+    let first = sweep(t,0.0,0.84)
+    let second = sweep(t,1.62,0.86)
+    let third = sweep(t,4.02,0.97)
+    strong(mut s,mut v,"motors","Eight motors.",42.0+14.0*(1.0-first),113.0,43.0,LITE)
+    strong(mut s,mut v,"speed","One target.",42.0+12.0*(1.0-second),166.0,43.0,AMBER.with_alpha(second))
+    if t>1.62 {
+        for i in 0..4 {
+            let k = i*2+1
+            for b in 0..2 {
+                let d = sat((t-1.62-0.18*i.to_f32()-b.to_f32()*0.55)/0.89)
+                if d>0.0 && d<1.0 {
+                    let p = mount(r.walk,a,c,k,0.0,0.0,0.12-b.to_f32()*0.24)
+                    arc(mut s,p,22.0+22.0*d,2.0,1.0,COOL.with_alpha(1.0-d))
+                }
+            }
+        }
+    }
+    label(mut s,mut v,"target","TARGET SPEED",44.0,270.0,14.0,MUTED.with_alpha(third))
+    strong(mut s,mut v,"desired","0.80 m/s",221.0,259.0,25.0,COOL.with_alpha(third))
+    if t>4.02 {
+        let y = 404.0
+        let line = y-88.0*(0.8/1.4)
+        for n in 0..25 { flat(mut s,45.0+12.0*n.to_f32(),line,7.0,1.2,COOL.with_alpha(third)) }
+        flat(mut s,45.0,y,300.0,1.0,STEEL.with_alpha(third))
+        trace_line(mut s,r.walk,f,71,45.0,y,300.0,88.0,AMBER.with_alpha(third))
+    }
+    label(mut s,mut v,"forward","FORWARD SPEED",44.0,416.0,12.0,AMBER.with_alpha(third))
+    label(mut s,mut v,"pace","PACE   /   FEEDBACK GAIT",737.0,482.0,12.0,MUTED)
+}
+
+priv fn feedback(r:Takes,mut s:bloodshot.Stage,mut v:ui.View<bloodshot.PreviewMsg>,t:f32) {
+    let f = (t+7.8)*16.0
+    let a = walk_time(f,0)
+    let c = follow(r.walk,a,679.0,371.0,342.0,0.27+0.5*t/7.4,0.26+0.22*t/7.4)
+    backdrop(mut s,c.x,244.0,BLUE)
+    chapter(mut s,mut v,"02   /   THE CONTROL LOOP",t,7.4)
+    track(mut s,c)
+    machine(mut s,r.walk,a,c,ORANGE,false)
+    strong(mut s,mut v,"loop","One step on the GPU",42.0,87.0,34.0,LITE)
+    let verbs = ["Observe","Act","Score","Reset"]
+    let info = ["26 inputs","8 commands","Step reward","After a fall"]
+    let times = [0.22f32,1.93,3.17,4.52]
+    for i in 0..4 {
+        let u = sweep(t,times[i],0.72)
+        let y = 165.0+68.0*i.to_f32()
+        let active = if i<3 { u-sweep(t,times[i+1],0.72) } else { u }
+        let tone = ink(BLUE,COOL,u)
+        let name = verbs[i]
+        let value = info[i]
+        if i<3 { flat(mut s,57.0,y+23.0,1.4,51.0,ink(BLUE,COOL,sweep(t,times[i]+0.38,0.9))) }
+        disc(mut s,pt(57.7,y+16.0),7.4+active*4.0,tone)
+        disc(mut s,pt(57.7,y+16.0),4.2,NIGHT)
+        strong(mut s,mut v,"step$i",name,82.0+4.0*active,y,23.0,ink(STEEL,LITE,u))
+        plain(mut s,mut v,"info$i",value,224.0,y+5.0,17.0,MUTED.with_alpha(u))
+    }
+    let active = sweep(t,1.93,0.67)
+    for i in 0..8 {
+        let q = readout(r.walk,a,63+i)
+        let x = 347.0+i.to_f32()*9.0
+        let y = 248.0
+        flat(mut s,x,y-19.0,5.0,38.0,BLUE.with_alpha(active))
+        beam(mut s,pt(x+2.5,y),pt(x+2.5,y-19.0*q),5.0,AMBER.with_alpha(active))
+    }
+    if t>3.17 { trace_line(mut s,r.walk,f,72,347.0,332.0,68.0,33.0,MINT.with_alpha(sweep(t,3.17,0.64))) }
+    let all = sweep(t,5.65,0.60)
+    flat(mut s,43.0,449.0,375.0*all,1.0,BLUE)
+    label(mut s,mut v,"cycle","REPEAT FOR EACH WORLD",43.0,465.0,13.0,COOL.with_alpha(all))
+}

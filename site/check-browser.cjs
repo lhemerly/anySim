@@ -19,8 +19,12 @@ const data = JSON.parse(fs.readFileSync('build/pages/data/index.json'))
   })
   try {
     const pg = await browser.newPage({ viewport: { width: 1370, height: 950 }, reducedMotion: 'reduce' })
-    pg.setDefaultTimeout(15000)
+    pg.setDefaultTimeout(30000)
     const errors = []
+    let movieRequests = 0
+    pg.on('request', (req) => {
+      if (req.url().includes('/media/anysim.mp4')) movieRequests++
+    })
     pg.on('pageerror', (e) => errors.push(e.message))
     pg.on('console', (e) => {
       if (e.type() === 'error') errors.push(e.text().slice(0, 170))
@@ -39,9 +43,24 @@ const data = JSON.parse(fs.readFileSync('build/pages/data/index.json'))
     await pg.evaluate(() => document.fonts.ready)
     assert.equal(await pg.locator('#play').getAttribute('aria-label'), 'Play replay')
     assert.equal(await pg.locator('#rows tr').count(), 7)
+    assert(await pg.locator('#gap').isHidden())
+    assert(await pg.locator('#peer').isHidden())
+    assert(await pg.locator('#differences').isHidden())
+    assert.equal(movieRequests, 0, 'The video should wait for a viewer')
     for (const [i, gpu] of ['t4', 'radeon'].entries()) {
       await click('device', i)
       const entry = data[gpu]
+      const ratios = await pg.locator('#multiples strong').allTextContents()
+      assert.deepEqual(
+        ratios,
+        list.map((scene) => {
+          const rates = entry.engines.map((engine) => entry.scenes[scene].rates[engine][4096].rate)
+          return (
+            (rates[0] / Math.max(...rates.slice(1))).toLocaleString('en-US', { maximumFractionDigits: 2 }) +
+            '×'
+          )
+        }),
+      )
       for (const [j, scene] of list.entries()) {
         await click('scene', j)
         await ready(gpu + '-' + scene)
@@ -54,14 +73,14 @@ const data = JSON.parse(fs.readFileSync('build/pages/data/index.json'))
           const shown = await pg
             .locator('.measure')
             .evaluateAll((nodes) =>
-              Object.fromEntries(
-                nodes.map((n) => [n.dataset.engine, n.querySelector('output').textContent]),
-              ),
+              Object.fromEntries(nodes.map((n) => [n.dataset.engine, n.querySelector('output').textContent])),
             )
           for (const backend of entry.engines)
             assert.equal(shown[backend], format(match.rates[backend][batch].rate))
         }
         await click('chart', 1)
+        assert(await pg.locator('#differences').isVisible())
+        assert(await pg.locator('#ratios').isHidden())
         assert(await pg.locator('#batch').isDisabled())
         assert.equal(await pg.locator('.measure[data-engine="mujoco"] output').textContent(), 'Reference')
         await click('chart', 0)
@@ -132,9 +151,64 @@ const data = JSON.parse(fs.readFileSync('build/pages/data/index.json'))
     assert.equal(await pg.locator('#worlds').inputValue(), '1')
     await pg.locator('#otherGPU').click()
     await pg.waitForFunction(() => document.querySelector('h1')?.textContent.includes('Tesla'))
+    await pg.locator('#tableBody tr').first().waitFor()
     assert.equal(await pg.locator('#worlds').inputValue(), '4096')
     await pg.getByRole('link', { name: 'Explorer' }).click()
     await ready('t4-gait')
+    await click('multiples', 1)
+    await ready('t4-stabilize')
+    assert.equal(await pg.locator('#multiples button.active strong').textContent(), '6.46×')
+    await pg.locator('a.watch').click()
+    assert.equal(new URL(pg.url()).hash, '#film')
+    const video = pg.locator('#tour')
+    const playing = async (time) =>
+      pg.waitForFunction((start) => {
+        const el = document.querySelector('#tour')
+        return (
+          el.readyState >= 2 &&
+          !el.paused &&
+          !el.seeking &&
+          el.currentTime > start + 0.02 &&
+          el.currentTime < start + 5
+        )
+      }, time)
+    await pg.locator('#speedups').click()
+    await playing(81)
+    await video.evaluate((el) => {
+      el.pause()
+      el.textTracks[0].mode = 'showing'
+    })
+    const media = await video.evaluate((el) => [el.videoWidth, el.videoHeight, el.duration])
+    assert.deepEqual(media, [1920, 1080, 102])
+    await pg.waitForFunction(() => document.querySelector('#tour track').readyState === 2)
+    const captions = await video.evaluate((el) =>
+      [...el.querySelector('track').track.cues].map((c) => c.text),
+    )
+    assert(captions.some((c) => c.includes('MuJoCo Warp')))
+    assert(captions.some((c) => c.includes('Genesis')))
+    for (const chapter of await pg.locator('.chapters button').all()) {
+      const at = Number(await chapter.getAttribute('data-at'))
+      await chapter.click()
+      await playing(at)
+      await video.evaluate((el) => el.pause())
+    }
+    assert(movieRequests > 0)
+    await pg.goto(url + '#speedups')
+    await ready('t4-gait')
+    await pg.waitForFunction(() => {
+      const r = document.querySelector('#tour').getBoundingClientRect()
+      return r.bottom > 0 && r.top < innerHeight
+    })
+    await video.focus()
+    await pg.keyboard.press('Space')
+    await playing(81)
+    await video.evaluate((el) => {
+      el.currentTime = 101.5
+    })
+    await pg.waitForFunction(() => document.querySelector('#tour').ended)
+    console.log(
+      'Film verified at 1080p with captions, lazy loading, six chapter buttons, direct speedups link and end playback.',
+    )
     assert.deepEqual(errors, [])
     console.log('Passed playback, browser controls, 7 viewports, deep links and both standalone reports.')
   } finally {

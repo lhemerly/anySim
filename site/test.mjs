@@ -9,7 +9,7 @@ for (const reduced of [false, true]) {
   const app = await openControls(bytes, reduced)
   try {
     assert.equal(app.state.playing, !reduced)
-    assert(app.state.ghost)
+    assert.equal(app.state.ghost, false)
     assert.equal(app.state.batch, 4096)
     for (const machine of [1, 0]) {
       const view = app.press('device', machine)

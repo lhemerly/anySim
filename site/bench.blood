@@ -24,7 +24,7 @@ struct Model {
     rate: u64 = 1
     probe: u64 = 1
     playing: bool = true
-    ghost: bool = true
+    ghost: bool = false
 }
 
 /// Both machines have full motion probes at 4,096 worlds. Smaller batches

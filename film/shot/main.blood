@@ -1,0 +1,141 @@
+/// anySim in motion. Poses and commands are read from the native capture.
+namespace bloodshot.anysim_intro
+
+priv const LENGTH: u64 = 102000
+priv const VOICE: str = "target/anysim/voiceover.wav"
+
+pub struct Takes {
+    pub rack: Vec<f32>
+    pub walk: Vec<f32>
+    pub pole: Vec<f32>
+    pub push: Vec<f32>
+    pub gait: Vec<f32>
+    pub stabilize: Vec<f32>
+}
+
+priv fn values(file: str, count: u64) -> Vec<f32> needs { std.sys.Fs } fails { bloodshot.Error } {
+    let bytes = try { std.sys.Fs.read("target/anysim/$file.f32")? } catch {
+        std.sys.IoError { .. } => fail bloodshot.err(.Io, "Missing film capture $file")
+    }
+    if bytes.len() != 4 * count { fail bloodshot.err(.InvalidInput, "Wrong length for $file") }
+    let data = Vec.with_capacity<f32>(count)
+    for i in 0..count {
+        let x = std.f32.from_bits(std.bytes.load_u32_le(bytes, i*4))
+        if !std.f32.is_finite(x) { fail bloodshot.err(.InvalidInput, "Invalid value in $file") }
+        data.push(x)
+    }
+    data
+}
+
+priv fn captures() -> Takes needs { std.sys.Fs } fails { bloodshot.Error } {
+    Takes {
+        rack: values("rack", 181*16*32)?
+        walk: values("walker", 594*24*73)?
+        pole: values("pole", 2*501*8*3)?
+        push: values("push", 3+33*64*2+121*8)?
+        gait: values("gait",4*129*9*7)?
+        stabilize: values("stabilize",4*129*2*7)?
+    }
+}
+
+priv fn soundtrack() needs { std.sys.Fs } fails { bloodshot.Error } {
+    if std.sys.Fs.exists(VOICE) ?? false { return }
+    let mix = bloodshot.MixGraph.new(bloodshot.ms(LENGTH),48000u32)
+    let starts: [u64; 13] = [200,5800,13800,21600,29000,36600,45600,51600,63200,69600,81000,86300,91900]
+    for i in 0..starts.len() {
+        let file = i+1
+        let voice = bloodshot.read_wav("target/anysim/$file.wav")?
+        mix.add_voice(voice, bloodshot.ms(starts[i]), 0, bloodshot.ms(12000), 0.0)
+    }
+    // The first ball reaches the rack on step 20. Other contacts are offset
+    // from that instant, in sync with the slowed first break.
+    mix.foley.add_cinema_impact(0.25,1.9,-18.0)
+    mix.foley.add_cinema_impact(1.10,1.52,-14.0)
+    for i in 0..8 {
+        mix.foley.add_harmonic_tick(1.115 + 0.019*i.to_f64()+0.003*(i*i).to_f64(),
+            930.0+((i*11)%7).to_f64()*117.0, -0.42+((i*3)%8).to_f32()*0.12, -24.0-i.to_f32())
+    }
+    for ms in [5800u64, 13800, 29000, 36600, 51600, 69600, 81000, 86300, 91900, 98700] {
+        let s = ms.to_f64()*0.001
+        mix.foley.add_anticipation_riser(s, 0.35, -27.0)
+        mix.foley.add_cinema_impact(s, 0.95, -20.0)
+    }
+    for ms in [22200u64,23600,25000,26400,32200,32900,34500,41300,45100,57400,66200,76800,82900,88100,93300] {
+        mix.foley.add_harmonic_tick(ms.to_f64()*0.001, 920.0, 0.12, -26.0)
+    }
+    for ms in [15000u64,15390,15760,16150,16530,16920,17300,17690,18070,18450,18830,19200,19600,19980] {
+        mix.foley.add_cinema_impact(ms.to_f64()*0.001,1.85,-34.0)
+    }
+    mix.foley.add_cinema_impact(48.08,1.8,-20.0)
+    mix.foley.add_harmonic_tick(50.38, 1220.0, 0.22, -21.0)
+    let bounce = mix.bounce_report()
+    bloodshot.write_wav_i24(VOICE, bounce.buffer)?
+}
+
+impl bloodshot.Painter for Takes {
+    fn draw(r: Takes, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = bloodshot.secs(sample.t_ns)
+        let st = v.style(ui.Style { bg: .Some(INK) })
+        v.stack("film", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
+            if t < 5.8 { impact(r,mut stage,mut v,t) }
+            else if t < 13.8 { title(r,mut stage,mut v,t-5.8) }
+            else if t < 21.6 { motors(r,mut stage,mut v,t-13.8) }
+            else if t < 29.0 { feedback(r,mut stage,mut v,t-21.6) }
+            else if t < 36.6 { sensors(mut stage,mut v,t-29.0) }
+            else if t < 51.6 { planner(r,mut stage,mut v,t-36.6) }
+            else if t < 63.2 { balance(r,mut stage,mut v,t-51.6) }
+            else if t < 69.6 { test_set(mut stage,mut v,t-63.2) }
+            else if t < 81.0 { scale(r,mut stage,mut v,t-69.6) }
+            else if t < 86.3 { hardware(mut stage,mut v,t-81.0) }
+            else if t < 91.9 { speedup(r,mut stage,mut v,t-86.3,false) }
+            else if t < 98.7 { speedup(r,mut stage,mut v,t-91.9,true) }
+            else { end_card(r,mut stage,mut v,t-98.7) }
+        }
+    }
+}
+
+priv fn film() -> bloodshot.Scene<Takes> needs { std.sys.Fs } fails { bloodshot.Error } {
+    soundtrack()?
+    let seq = bloodshot.Seq.new()
+    let markers: [u64; 13] = [0,5800,13800,21600,29000,36600,51600,63200,69600,81000,86300,91900,98700]
+    let names = ["Impact","Parallel worlds","Actuation","Feedback","Camera","Planning",
+                 "CartPole","Policy evaluation","Scale","GPU study","Cart throughput","Gait throughput","Replays"]
+    let cuts = Vec.with_capacity<u64>(12)
+    for i in 0..markers.len() {
+        let at = bloodshot.ms(markers[i])
+        seq.seek(at)
+        let _ = seq.beat(names[i])
+        if i > 0 { cuts.push(at) }
+    }
+    seq.seek(bloodshot.ms(LENGTH))
+    bloodshot.Scene<Takes> {
+        title: "anySim | Physics in parallel"
+        duration_ns: bloodshot.ms(LENGTH)
+        spec: bloodshot.CanvasSpec { deep: true, shutter_samples: bloodshot.SubSamples(2u8), ..bloodshot.CanvasSpec.hd1080p60() }
+        tl: seq.compile_timeline()?
+        rig: captures()?
+        auto_glide: true
+        audio: [bloodshot.AudioClip.single(VOICE)]
+        cuts: move cuts
+        images: [
+            bloodshot.ImageSpec { slot: 1, path: "target/anysim/rgb.png" },
+            bloodshot.ImageSpec { slot: 2, path: "target/anysim/depth.png" },
+            bloodshot.ImageSpec { slot: 3, path: "target/anysim/labels.png" }
+        ]
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        let params = try { bloodshot.FilmParams.parse(std.os.args())? } catch { u => return cli.report(u) }
+        try {
+            params.apply_cli_overrides()?
+            match params.finish()? {
+                .Some(opts) => bloodshot.run_scene_cli(film()?,opts)
+                .None => 0u8
+            }
+        } catch {
+            e => { std.sys.Stdio.eprintln("anySim film: ${e.detail}"); 1u8 }
+        }
+    }
+}

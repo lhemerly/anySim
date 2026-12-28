@@ -1,0 +1,143 @@
+namespace bloodshot.anysim_intro
+
+priv fn scale(r:Takes,mut s:bloodshot.Stage,mut v:ui.View<bloodshot.PreviewMsg>,t:f32) {
+    backdrop(mut s,680.0,214.0,BLUE)
+    chapter(mut s,mut v,"06   /   ONE GPU",t,11.4)
+    let at = sweep(t,2.90,1.18)
+    let n = sweep(t,4.50,1.14)
+    let details = sweep(t,7.21,0.98)
+    let minor = sweep(t,9.35,0.95)
+    let title = if t<4.50 { "How many" } else { "1,048,576" }
+    let sub = if t<4.50 { "walkers?" } else { "walkers" }
+    let x = 42.0
+    label(mut s,mut v,"radeon","RADEON RX 6600 XT",x,100.0,16.0,COOL.with_alpha(at))
+    strong(mut s,mut v,"million",title,x-1.0,135.0+9.0*(1.0-n),58.0,ink(LITE,AMBER,n))
+    strong(mut s,mut v,"walkers",sub,x+1.0,215.0,44.0,LITE)
+    flat(mut s,x,310.0,328.0*at,1.0,BLUE)
+    strong(mut s,mut v,"run","594 steps each",x,334.0,29.0,LITE.with_alpha(details))
+    plain(mut s,mut v,"gait","Hand-coded gait",x,386.0,22.0,MUTED.with_alpha(minor))
+    label(mut s,mut v,"key","24 SAMPLE WORLDS",744.0,481.0,13.0,MUTED)
+    for w in 0..24 {
+        let i = w%6
+        let j = w/6
+        let t0 = (i+j).to_f32()*0.17
+        let show = sweep(t,t0,1.14)
+        if show>0.01 {
+            let k = (77.0+6.0*j.to_f32())*show
+            let xx = 432.0+i.to_f32()*86.0+11.0*(3-j).to_f32()
+            let yy = 134.0+j.to_f32()*99.0
+            let a = walk_time(t*51.97,w)
+            let c = follow(r.walk,a,xx,yy,k,0.34+0.38*sat(t/11.4),0.47)
+            radial(mut s,pt(xx,yy),k*0.53,k*0.22,DARK.with_alpha(0.97),DARK.with_alpha(0.0),12,0.0)
+            machine(mut s,r.walk,a,c,if (i+j)%4==0 { AMBER } else { ORANGE },true)
+        }
+    }
+}
+
+priv fn chip(mut s:bloodshot.Stage,center:ui.canvas.Pt,t:f32) {
+    let p = center
+    let scale = 0.87+0.13*sweep(t,0.0,1.74)
+    let h = 156.0*scale
+    radial(mut s,p,338.0,338.0,COOL.with_alpha(0.15),COOL.with_alpha(0.0),50,0.0)
+    for i in 0..24 {
+        let a = (i.to_f32()-11.5)*11.5*scale
+        for z in [-1.0f32,1.0] {
+            let b = h*z
+            let d = 13.0*scale*z
+            let e = d*(2.0+(i%4).to_f32()*0.64)
+            let tone = if i%4==0 {AMBER} else {STEEL}
+            beam(mut s,shift(p,b,a),shift(p,b+d,a),3.5,tone)
+            beam(mut s,shift(p,a,b),shift(p,a,b+d),3.5,tone)
+            beam(mut s,shift(p,b+d,a),shift(p,b+e,a),0.82,BLUE)
+            beam(mut s,shift(p,a,b+d),shift(p,a,b+e),0.82,BLUE)
+            radial(mut s,shift(p,b+e,a),1.7,1.7,BLUE,BLUE,7,0.0)
+            radial(mut s,shift(p,a,b+e),1.7,1.7,BLUE,BLUE,7,0.0)
+        }
+    }
+    flat(mut s,p.x-h,p.y-h,2.0*h,2.0*h,STEEL)
+    flat(mut s,p.x-h+2.0,p.y-h+2.0,2.0*h-4.0,2.0*h-4.0,NIGHT)
+    let phase = 1.72*t
+    let k = 16.8*scale
+    for row in 0..16 {
+        for i in 0..16 {
+            let x = i.to_f32()
+            let y = row.to_f32()
+            let signal = 0.5+0.5*std.f32.cos(phase-x*0.42-y*0.38)
+            let amt = sweep(t,0.82+0.091*(x+y),0.77)
+            let c = ink(BLUE,ink(COOL,AMBER,signal*signal),amt*(0.33+signal*0.67))
+            flat(mut s,p.x+(x-8.0)*k+1.0,p.y+(y-8.0)*k+1.0,k-2.2,k-2.2,c)
+        }
+    }
+}
+priv fn hardware(mut s:bloodshot.Stage,mut v:ui.View<bloodshot.PreviewMsg>,t:f32) {
+    backdrop(mut s,626.0,261.0,BLUE)
+    chapter(mut s,mut v,"07   /   THROUGHPUT",t,5.3)
+    chip(mut s,pt(688.0,273.0),t)
+    let u = sweep(t,1.51,1.2)
+    let h = sweep(t,2.91,0.89)
+    let x = 43.0
+    label(mut s,mut v,"setting","COLAB   /   TESLA T4",x,127.0,18.0,COOL)
+    strong(mut s,mut v,"worlds","4,096 worlds",x-1.0,189.0-11.0*u,52.0,LITE.with_alpha(u))
+    plain(mut s,mut v,"steps","128 steps per world",x,261.0,25.0,MUTED.with_alpha(u))
+    flat(mut s,x,342.0,322.0*h,1.0,BLUE)
+    label(mut s,mut v,"timing","MEDIAN OF 9 TIMED RUNS",x,367.0,15.0,AMBER.with_alpha(h))
+}
+
+priv fn timed_scene(r:Takes,mut s:bloodshot.Stage,t:f32,gait:bool) {
+    let frame = 127.999*sat(t/(if gait {6.8} else {5.6}))
+    let f = frame.to_u64()
+    let u = frame-f.to_f32()
+    if gait {
+        let a = Cue {i:f*63,stride:63,t:u,first:true}
+        let c = follow(r.gait,a,747.0,374.0,332.0,0.74-0.36*sat(t/6.8),0.38)
+        track(mut s,c)
+        machine(mut s,r.gait,a,c,ORANGE,false)
+    } else {
+        let a = Cue {i:f*14,stride:14,t:u,first:true}
+        let c = cam(765.0,379.0,225.0,0.0,0.0,0.0,0.0)
+        let base = mount(r.stabilize,a,c,0,0.0,0.0,0.0)
+        let tip = mount(r.stabilize,a,c,1,0.0,0.0,0.50)
+        for n in 0..19 { flat(mut s,c.x,145.0+12.0*n.to_f32(),1.1,6.0,BLUE) }
+        rails(mut s,744.0,379.0+0.121*c.k,306.0)
+        carriage(mut s,base,tip,c.k,ORANGE)
+    }
+}
+priv fn speedup(r:Takes,mut s:bloodshot.Stage,mut v:ui.View<bloodshot.PreviewMsg>,t:f32,gait:bool) {
+    backdrop(mut s,737.0,234.0,BLUE)
+    chapter(mut s,mut v,"07   /   TESLA T4   /   4,096 WORLDS",t,if gait {6.8} else {5.6})
+    timed_scene(r,mut s,t,gait)
+    let name = if gait { "Quadruped gait" } else { "Cart balance" }
+    let ratio = if gait { "15.23×" } else { "6.46×" }
+    let backend = if gait { "Genesis (performance)" } else { "MuJoCo Warp" }
+    let baseline = if gait { "327,000" } else { "4,239,751" }
+    let rate = if gait { "4,980,756" } else { "27,382,173" }
+    let frac = if gait { 327000.435/4980756.010 } else { 4239751.148/27382173.009 }
+    let x = 43.0
+    let u = sweep(t,0.37,1.2)
+    let a = sweep(t,1.48,1.56)
+    let b = sweep(t,2.00,0.81)
+    strong(mut s,mut v,"task",name,x,79.0,33.0,LITE)
+    strong(mut s,mut v,"ratio",ratio,x-2.0,125.0+12.0*(1.0-b),63.0,AMBER.with_alpha(b))
+    label(mut s,mut v,"metric","WORLD-STEPS PER SECOND",x,226.0,14.0,MUTED)
+    strong(mut s,mut v,"any","anySim",x,270.0,21.0,LITE)
+    label(mut s,mut v,"rate",rate,367.0,272.0,21.0,AMBER.with_alpha(a))
+    meter(mut s,x,310.0,458.0,23.0,a,1.0,ORANGE)
+    strong(mut s,mut v,"other",backend,x,367.0,21.0,LITE)
+    label(mut s,mut v,"baseline",baseline,367.0,369.0,21.0,COOL.with_alpha(u))
+    meter(mut s,x,407.0,458.0,23.0,u,frac,COOL)
+    label(mut s,mut v,"scope","4 SUBSTEPS    /    8 ITERATION CAP    /    MEDIAN OF 9 RUNS",x,478.0,13.0,MUTED)
+}
+priv fn end_card(r:Takes,mut s:bloodshot.Stage,mut v:ui.View<bloodshot.PreviewMsg>,t:f32) {
+    backdrop(mut s,663.0,273.0,BLUE)
+    let a = walk_time(358.0+15.0*t,0)
+    let c = follow(r.walk,a,680.0,392.0,393.0+11.0*sweep(t,0.0,3.0),0.66-0.14*t/3.3,0.33)
+    track(mut s,c)
+    machine(mut s,r.walk,a,c,ORANGE,false)
+    let x = 54.0
+    let y = 165.0-12.0*sweep(t,0.0,0.89)
+    mark(mut s,x,102.0,52.0)
+    strong(mut s,mut v,"close","anySim",x-3.0,y,75.0,LITE)
+    plain(mut s,mut v,"claim","Physics in parallel",x,y+104.0,29.0,AMBER)
+    flat(mut s,x,339.0,324.0*sweep(t,0.10,0.80),1.0,BLUE)
+    label(mut s,mut v,"url","lhemerly.github.io/anySim",x,364.0,19.0,COOL)
+}

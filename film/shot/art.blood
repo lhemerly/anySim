@@ -1,0 +1,104 @@
+/// A 960 by 540 point stage. Tessellated faces share hard inner edges.
+namespace bloodshot.anysim_intro
+
+priv const INK: ui.Color = ui.Color.from_rgb(0x10161e,1.0)
+priv const NIGHT: ui.Color = ui.Color.from_rgb(0x1b2632,1.0)
+priv const LITE: ui.Color = ui.Color.from_rgb(0xf4f4ed,1.0)
+priv const WHITE: ui.Color = ui.Color.from_rgb(0xffffff,1.0)
+priv const MUTED: ui.Color = ui.Color.from_rgb(0xaabcca,1.0)
+priv const COOL: ui.Color = ui.Color.from_rgb(0x74e3ee,1.0)
+priv const MINT: ui.Color = ui.Color.from_rgb(0x66e3bd,1.0)
+priv const ORANGE: ui.Color = ui.Color.from_rgb(0xff6836,1.0)
+priv const AMBER: ui.Color = ui.Color.from_rgb(0xff9959,1.0)
+priv const BLUE: ui.Color = ui.Color.from_rgb(0x3d596e,1.0)
+priv const STEEL: ui.Color = ui.Color.from_rgb(0x8198aa,1.0)
+priv const DARK: ui.Color = ui.Color.from_rgb(0x080d12,1.0)
+priv const CYCLE: f32 = 6.283185307
+
+priv fn sat(t: f32) -> f32 { std.num.clamp<f32>(t,0.0,1.0) }
+priv fn sweep(t: f32, delay: f32, width: f32) -> f32 {
+    let e = 1.0-sat((t-delay)/width)
+    1.0-e*e*e*e
+}
+priv fn mix(x: f32, y: f32, u: f32) -> f32 { x+(y-x)*u }
+priv fn ink(c: ui.Color, d: ui.Color, u: f32) -> ui.Color { bloodshot.mix_color(c,d,sat(u)) }
+priv fn pt(x:f32, y:f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x,y) }
+priv fn shift(a: ui.canvas.Pt, x:f32, y:f32) -> ui.canvas.Pt { pt(a.x+x,a.y+y) }
+priv fn along(a: ui.canvas.Pt,b:ui.canvas.Pt,u:f32) -> ui.canvas.Pt { pt(mix(a.x,b.x,u),mix(a.y,b.y,u)) }
+priv fn blend(mut s:bloodshot.Stage,a:ui.canvas.Pt,b:ui.canvas.Pt,c:ui.canvas.Pt,d:ui.canvas.Pt,x:ui.Color,y:ui.Color) {
+    s.fill_quad_gradient(a,b,c,d,x,x,y,y,1.0)
+}
+priv fn flat(mut s:bloodshot.Stage,x:f32,y:f32,w:f32,h:f32,c:ui.Color) {
+    if w < 0.01 || h < 0.01 { return }
+    blend(mut s,pt(x,y),pt(x+w,y),pt(x+w,y+h),pt(x,y+h),c,c)
+}
+priv fn beam(mut s:bloodshot.Stage,a:ui.canvas.Pt,b:ui.canvas.Pt,width:f32,c:ui.Color) {
+    let dx = b.x-a.x
+    let dy = b.y-a.y
+    let dist = std.f32.sqrt(dx*dx+dy*dy)
+    if dist < 0.03 || width < 0.01 { return }
+    let k = width*0.5/dist
+    blend(mut s,shift(a,-dy*k,dx*k),shift(b,-dy*k,dx*k),shift(b,dy*k,-dx*k),shift(a,dy*k,-dx*k),c,c)
+}
+
+priv fn radial(mut s:bloodshot.Stage,p:ui.canvas.Pt,rx:f32,ry:f32,inside:ui.Color,edge:ui.Color,n:u64,offset:f32) {
+    if rx < 0.05 || ry < 0.05 { return }
+    let a = pt(p.x+rx,p.y)
+    let center = shift(p,-rx*offset,-ry*offset)
+    for i in 1..n+1 {
+        let angle = CYCLE*i.to_f32()/n.to_f32()
+        let b = pt(p.x+rx*std.f32.cos(angle),p.y+ry*std.f32.sin(angle))
+        s.tri(ui.engine.tri_inst(center.x,center.y,a.x,a.y,b.x,b.y,inside,edge,edge,
+            1.0,ui.engine.NO_CLIP,ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA))
+        a = b
+    }
+}
+priv fn disc(mut s:bloodshot.Stage,p:ui.canvas.Pt,r:f32,c:ui.Color) {
+    radial(mut s,p,r,r,c,c,if r<4.0 { 10 } else { 20 },0.0)
+}
+priv fn orb(mut s:bloodshot.Stage,p:ui.canvas.Pt,r:f32,c:ui.Color) {
+    radial(mut s,shift(p,1.5,3.0),r*1.38,r*1.38,DARK.with_alpha(0.92),DARK.with_alpha(0.0),18,0.0)
+    radial(mut s,p,r,r,ink(c,WHITE,0.25),ink(c,DARK,0.64),32,0.30)
+    radial(mut s,shift(p,-0.3*r,-0.38*r),r*0.29,r*0.2,WHITE.with_alpha(0.8),WHITE.with_alpha(0.0),10,0.0)
+}
+priv fn arc(mut s:bloodshot.Stage,p:ui.canvas.Pt,r:f32,w:f32,amount:f32,clr:ui.Color) {
+    let a = pt(p.x,p.y-r)
+    for i in 1..49 {
+        let theta = CYCLE*amount*i.to_f32()/48.0
+        let b = shift(p,r*std.f32.sin(theta),-r*std.f32.cos(theta))
+        beam(mut s,a,b,w,clr)
+        a = b
+    }
+}
+priv fn backdrop(mut s:bloodshot.Stage, x:f32, y:f32, hue:ui.Color) {
+    blend(mut s,pt(0.0,0.0),pt(960.0,0.0),pt(960.0,540.0),pt(0.0,540.0),INK,DARK)
+    radial(mut s,pt(x,y),540.0,425.0,hue.with_alpha(0.20),hue.with_alpha(0.0),52,0.0)
+}
+priv fn mark(mut s:bloodshot.Stage,x:f32,y:f32,size:f32) {
+    let p = pt(x,y)
+    let a = size*0.5
+    blend(mut s,p,shift(p,a,-a*0.54),shift(p,size,0.0),shift(p,a,a*0.54),AMBER,ORANGE)
+    blend(mut s,shift(p,0.0,a*0.22),shift(p,a*0.88,a*0.70),shift(p,a*0.88,a*1.52),shift(p,0.0,a*1.05),ORANGE,ui.Color.from_rgb(0xf14613,1.0))
+    blend(mut s,shift(p,size,a*0.22),shift(p,a*1.12,a*0.70),shift(p,a*1.12,a*1.52),shift(p,size,a*1.05),ui.Color.from_rgb(0xd34218,1.0),ui.Color.from_rgb(0xab2d0e,1.0))
+    blend(mut s,shift(p,a*0.62,0.0),shift(p,a,-a*0.21),shift(p,a*1.38,0.0),shift(p,a,a*0.21),INK,INK)
+}
+priv fn type_at(mut s:bloodshot.Stage,mut v:ui.View<bloodshot.PreviewMsg>,key:str,words:str,x:f32,y:f32,z:f32,c:ui.Color,face:u8) {
+    bloodshot.draw_text_spec(mut v,mut s,key,words,bloodshot.TextSpec { x,y,size_pt:z,face,ink:c,loose:1.0 })
+}
+priv fn label(mut s:bloodshot.Stage,mut v:ui.View<bloodshot.PreviewMsg>,key:str,words:str,x:f32,y:f32,z:f32,c:ui.Color) {
+    type_at(mut s,mut v,key,words,x,y,z,c,ui.FACE_MONO)
+}
+priv fn strong(mut s:bloodshot.Stage,mut v:ui.View<bloodshot.PreviewMsg>,key:str,words:str,x:f32,y:f32,z:f32,c:ui.Color) {
+    type_at(mut s,mut v,key,words,x,y,z,c,ui.FACE_BOLD)
+}
+priv fn plain(mut s:bloodshot.Stage,mut v:ui.View<bloodshot.PreviewMsg>,key:str,words:str,x:f32,y:f32,z:f32,c:ui.Color) {
+    type_at(mut s,mut v,key,words,x,y,z,c,ui.FACE_MEDIUM)
+}
+priv fn chapter(mut s:bloodshot.Stage,mut v:ui.View<bloodshot.PreviewMsg>,words:str,t:f32,duration:f32) {
+    mark(mut s,42.0,33.0,21.0)
+    strong(mut s,mut v,"brand","anySim",70.0,26.0,17.0,LITE)
+    label(mut s,mut v,"section",words,166.0,30.0,12.0,MUTED)
+    flat(mut s,747.0,37.0,168.0,2.0,BLUE)
+    flat(mut s,747.0,37.0,168.0*sat(t/duration),2.0,ORANGE)
+    disc(mut s,pt(747.0+168.0*sat(t/duration),38.0),3.2,AMBER)
+}

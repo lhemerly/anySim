@@ -1,0 +1,48 @@
+;FFMETADATA1
+title=anySim | Physics in parallel
+comment=Generated with Bloodshot from anySim captures and the published Tesla T4 study.
+[CHAPTER]
+TIMEBASE=1/1000
+START=0
+END=13800
+title=Parallel worlds
+[CHAPTER]
+TIMEBASE=1/1000
+START=13800
+END=29000
+title=Robot control
+[CHAPTER]
+TIMEBASE=1/1000
+START=29000
+END=36600
+title=Camera channels
+[CHAPTER]
+TIMEBASE=1/1000
+START=36600
+END=51600
+title=Planning a push
+[CHAPTER]
+TIMEBASE=1/1000
+START=51600
+END=69600
+title=Learning to balance
+[CHAPTER]
+TIMEBASE=1/1000
+START=69600
+END=81000
+title=A million walkers
+[CHAPTER]
+TIMEBASE=1/1000
+START=81000
+END=86300
+title=Tesla T4 benchmark
+[CHAPTER]
+TIMEBASE=1/1000
+START=86300
+END=91900
+title=Cart balance vs MuJoCo Warp
+[CHAPTER]
+TIMEBASE=1/1000
+START=91900
+END=102000
+title=Quadruped gait vs Genesis

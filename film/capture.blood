@@ -1,0 +1,174 @@
+/// Film takes. Capture ordinary anySim states at control boundaries. No timing loop.
+namespace capture
+
+priv fn put(mut data: std.bytes.Bytes, x: f32) {
+    data.push_u32_le(x.to_bits())
+}
+
+priv fn save(name: str, bytes: std.bytes.Bytes) needs { std.sys.Fs } fails { anysim.vk.Error } {
+    std.sys.Fs.write_atomic("build/film/$name.f32", bytes) catch {
+        std.sys.IoError { .. } => fail anysim.vk.Error { message: "Cannot save $name" }
+    }
+}
+
+priv fn billiards() needs { std.sys.Fs, std.Unsafe, anysim.vk.Api } fails { anysim.vk.Error } {
+    let b = anysim.Batch.open(anysim.rack(), anysim.Config { worlds: 16, seed: 186 })?
+    defer b.close()
+    let take = std.bytes.Bytes.new()
+    for t in 0..181 {
+        if t > 0 { b.rollout(anysim.Rollout {})? }
+        let s = b.read(.State)?
+        for w in 0..16 {
+            for i in 5..21 {
+                let k = (4*i*16+w)*4
+                put(mut take, s[k])
+                put(mut take, s[k+1])
+            }
+        }
+    }
+    save("rack", take)?
+}
+
+priv fn walking() needs { std.sys.Fs, std.Unsafe, anysim.vk.Api } fails { anysim.vk.Error } {
+    let env = anysim.load_environment("examples/pace/env.json")?
+    let cfg = anysim.Config { worlds: 24, seed: 3618, environment: .Some(env), trace_steps: 1 }
+    let b = anysim.Batch.open(anysim.walker(), cfg)?
+    defer b.close()
+    let take = std.bytes.Bytes.new()
+    // Each row carries 9 XYZ + XYZW poses, 8 applied actions, speed and reward.
+    for _ in 0..594 {
+        b.rollout(anysim.Rollout { control: .Inline, record: true })?
+        let s = b.read(.State)?
+        let trace = b.read(.Trace)?
+        let score = b.read(.Result)?
+        for w in 0..24 {
+            for i in 1..10 {
+                let k = (4*i*24+w)*4
+                for j in 0..3 { put(mut take, s[k+j]) }
+                for j in 0..4 { put(mut take, s[k+96+j]) }
+            }
+            for a in 0..8 { put(mut take, trace[(26+a)*24+w]) }
+            put(mut take, s[(6*24+w)*4])
+            put(mut take, score[w*4])
+        }
+    }
+    save("walker", take)?
+}
+
+priv fn pole() needs { std.sys.Fs, std.Unsafe, anysim.vk.Api } fails { anysim.vk.Error } {
+    let cfg = anysim.Config { worlds: 8, seed: 89173, autoreset: false }
+    let b = anysim.Batch.open(anysim.cartpole(), cfg)?
+    defer b.close()
+    let policy = anysim.load_policy("results/ppo/cartpole-42.json")?
+    b.install(policy)?
+    let take = std.bytes.Bytes.new()
+    for mode in [anysim.Control.Hold, anysim.Control.Policy] {
+        b.reset(cfg.seed)?
+        for t in 0..501 {
+            if t > 0 { b.rollout(anysim.Rollout { control: mode })? }
+            let s = b.read(.State)?
+            let out = b.read(.Detail)?
+            if t == 500 {
+                let last = if mode == .Hold { 50.0f32 } else { 500.0f32 }
+                anysim.vk.ensure(out[0] == last, "Update the CartPole timing for this recording")?
+            }
+            for w in 0..8 {
+                put(mut take, s[4*w])
+                put(mut take, s[4*w+1])
+                put(mut take, out[4*w])
+            }
+        }
+    }
+    save("pole", take)?
+}
+
+// Same full-width integer operations as shaders/random.glsl and shooting.comp.
+// The first planner step has a zero previous action. Save its candidate paths.
+priv fn scramble(key: u32) -> u32 {
+    let v = std.u32.wrapping_add(std.u32.wrapping_mul(key,747796405),2891336453)
+    v = std.u32.wrapping_mul((v >> ((v >> 28)+4)) ^ v, 277803737)
+    (v >> 22) ^ v
+}
+
+priv fn commands(seed: u32) -> Vec<f32> {
+    let x = Vec.filled<f32>(128,0.0)
+    for w in 2..64 {
+        let key = scramble(scramble(w.to_u32()) ^ seed)
+        for axis in 0..2 {
+            let u = scramble(std.u32.wrapping_add(key,axis.to_u32()*2654435769))
+            let noise = (u >> 8).to_f32()/8388608.0 - 1.0
+            x[axis*64+w] = noise * (if w%4 == 2 { 0.3 } else if w%4 == 3 { 0.055 } else { 1.0 })
+        }
+    }
+    x
+}
+
+priv fn push() needs { std.sys.Fs, std.Unsafe, anysim.vk.Api } fails { anysim.vk.Error } {
+    let cfg = anysim.Config { worlds: 64, seed: 46279, snapshots: true, autoreset: false }
+    let cmd = commands(cfg.seed)
+    let b = anysim.Batch.open(anysim.push(), cfg)?
+    defer b.close()
+    b.checkpoint()?
+    b.replicate(1, .None)?
+    let take = std.bytes.Bytes.new()
+    let goal = b.read(.Goal)?
+    put(mut take, goal[0])
+    put(mut take, goal[1])
+    b.write(.Action, cmd)?
+    for t in 0..33 {
+        if t > 0 { b.rollout(anysim.Rollout {})? }
+        let s = b.read(.State)?
+        for w in 0..64 {
+            put(mut take, s[(4*64+w)*4])
+            put(mut take, s[(4*64+w)*4+1])
+        }
+    }
+    b.restore()?
+    b.write(.Action, Vec.filled<f32>(128,0.0))?
+    let kernel = anysim.vk.Kernel.load("build/shooting.spv")?
+    let motion = std.bytes.Bytes.new()
+    let reached: u64 = 0
+    for t in 0..121 {
+        if t > 0 {
+            let plan = anysim.Shooting { steps: 1, candidates: 64, lookahead: 32, seed: cfg.seed + t.to_u32()-1 }
+            let _ = b.shoot(plan, kernel)?
+            if reached == 0 && b.read(.Detail)?[1] == 1.0 { reached = t }
+            if t == 1 {
+                let act = b.read(.Action)?
+                let best: u64 = 64
+                for k in 0..64 {
+                    if std.f32.abs(cmd[k]-act[0]) < 0.000001 && std.f32.abs(cmd[k+64]-act[64]) < 0.000001 {
+                        best = k
+                    }
+                }
+                anysim.vk.ensure(best < 64, "Cannot identify the planner selection")?
+                put(mut take, best.to_f32())
+            }
+        }
+        let s = b.read(.State)?
+        for i in 1..3 {
+            let k = 4*i*64*4
+            put(mut motion, s[k])
+            put(mut motion, s[k+1])
+            put(mut motion, s[k+256+2])
+            put(mut motion, s[k+256+3])
+        }
+    }
+    anysim.vk.ensure(reached == 52, "Update the target cue for this push recording")?
+    take.push_bytes(motion)
+    save("push", take)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, anysim.vk.Api, std.Unsafe } {
+        try {
+            billiards()?
+            walking()?
+            pole()?
+            push()?
+            0u8
+        } catch {
+            anysim.vk.Error { message } => { std.sys.Stdio.eprintln(message); 1u8 }
+        }
+    }
+}

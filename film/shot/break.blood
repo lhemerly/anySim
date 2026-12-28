@@ -1,0 +1,104 @@
+namespace bloodshot.anysim_intro
+
+priv fn ball_color(i:u64) -> ui.Color {
+    match i%7 {
+        0 => if i==0 { LITE } else { COOL }
+        1 => ORANGE
+        2 => MINT
+        3 => ui.Color.from_rgb(0xffc447,1.0)
+        4 => ui.Color.from_rgb(0x90a7ff,1.0)
+        5 => ui.Color.from_rgb(0x85daeb,1.0)
+        _ => ui.Color.from_rgb(0xfd7958,1.0)
+    }
+}
+
+priv fn ball_pos(data:[f32],w:u64,i:u64,frame:f32,center:ui.canvas.Pt,k:f32) -> ui.canvas.Pt {
+    let f = std.num.clamp<f32>(frame,0.0,179.999)
+    let a = (f.to_u64()*16+w)*32+i*2
+    let u = f-std.f32.floor(f)
+    shift(center,mix(data[a],data[a+512],u)*k,-mix(data[a+1],data[a+513],u)*k)
+}
+
+priv fn table(r:Takes,mut s:bloodshot.Stage,center:ui.canvas.Pt,k:f32,w:u64,frame:f32,detail:bool) {
+    let x = center.x-k*1.4
+    let y = center.y-k*0.7
+    let a = pt(x,y)
+    let b = pt(x+2.8*k,y)
+    let c = pt(b.x,center.y+k*0.7)
+    let d = pt(x,c.y)
+    flat(mut s,x-0.038*k,y-0.038*k,2.876*k,1.476*k,BLUE)
+    blend(mut s,a,b,c,d,ui.Color.from_rgb(0x17454a,1.0),ui.Color.from_rgb(0x102c36,1.0))
+    if detail {
+        for j in 1..14 {
+            let col = COOL.with_alpha(if j==7 { 0.23 } else { 0.065 })
+            beam(mut s,pt(x+0.2*k*j.to_f32(),y),pt(x+0.2*k*j.to_f32(),c.y),0.8,col)
+        }
+        for j in 1..7 {
+            let yy = y+0.2*k*j.to_f32()
+            beam(mut s,pt(x,yy),pt(b.x,yy),0.8,COOL.with_alpha(0.065))
+        }
+        for i in 0..16 {
+            let prev = ball_pos(r.rack,w,i,frame-14.0,center,k)
+            for z in 1..9 {
+                let p = ball_pos(r.rack,w,i,frame-14.0+1.75*z.to_f32(),center,k)
+                beam(mut s,prev,p,1.1+z.to_f32()*0.31,ball_color(i).with_alpha(z.to_f32()*0.045))
+                prev = p
+            }
+        }
+        beam(mut s,a,b,1.4,STEEL)
+        beam(mut s,d,c,1.4,BLUE)
+        for i in 0..7 {
+            let xx = x+(1.0+2.0*i.to_f32())*k*0.2
+            disc(mut s,pt(xx,y-0.019*k),1.6,MUTED)
+            disc(mut s,pt(xx,c.y+0.019*k),1.6,MUTED)
+        }
+    }
+    for i in 0..16 {
+        let p = ball_pos(r.rack,w,i,frame,center,k)
+        let color = ball_color(i)
+        if detail { orb(mut s,p,k*0.046,color) }
+        else { radial(mut s,p,k*0.046,k*0.046,ink(color,WHITE,0.14),color,10,0.14) }
+    }
+}
+priv fn impact(r:Takes,mut s:bloodshot.Stage,mut v:ui.View<bloodshot.PreviewMsg>,t:f32) {
+    backdrop(mut s,484.0,266.0,BLUE)
+    chapter(mut s,mut v,"01   /   RIGID BODIES",t,5.8)
+    let clock = if t < 1.1 { (t-0.25)*23.53 } else { 20.0+(t-1.1)*29.8 }
+    let k = 218.0 + 16.0*sweep(t,0.0,5.8)
+    let center = pt(480.0,292.0)
+    table(r,mut s,center,k,0,clock,true)
+    let x = 480.0+k*0.29
+    let ripple = sat((t-1.10)/0.52)
+    if ripple>0.0 && ripple<1.0 {
+        arc(mut s,pt(x,center.y),14.0+ripple*92.0,1.5,1.0,AMBER.with_alpha((1.0-ripple)*0.9))
+    }
+    let rise = sweep(t,0.0,0.63)
+    strong(mut s,mut v,"hit","One shot.",42.0,65.0+9.0*(1.0-rise),38.0,LITE)
+    let a = sweep(t,1.15,0.64)
+    plain(mut s,mut v,"variation","Slightly different starting velocities",465.0+14.0*(1.0-a),82.0,17.0,MUTED.with_alpha(a))
+    label(mut s,mut v,"status","WORLD   01    /    16",43.0,482.0,12.0,MUTED)
+    label(mut s,mut v,"count","16 SPHERES    +    4 RAILS",718.0,482.0,12.0,COOL)
+}
+
+priv fn title(r:Takes,mut s:bloodshot.Stage,mut v:ui.View<bloodshot.PreviewMsg>,t:f32) {
+    backdrop(mut s,705.0,310.0,BLUE)
+    let intro = sweep(t,0.0,1.15)
+    let xx = 48.0-12.0*(1.0-intro)
+    mark(mut s,xx,102.0,49.0)
+    strong(mut s,mut v,"main","anySim",xx-3.0,154.0,73.0,LITE)
+    plain(mut s,mut v,"sub","Physics in parallel",xx,255.0,30.0,AMBER)
+    let u = sweep(t,2.50,0.75)
+    let f = sweep(t,4.80,0.75)
+    flat(mut s,xx,333.0,u*293.0,1.0,BLUE)
+    label(mut s,mut v,"blood","Blood",xx,355.0,16.0,LITE.with_alpha(u))
+    plain(mut s,mut v,"host","Scene setup",xx+100.0,355.0,16.0,MUTED.with_alpha(u))
+    label(mut s,mut v,"vk","Vulkan",xx,392.0,16.0,LITE.with_alpha(f))
+    plain(mut s,mut v,"device","GPU simulation",xx+100.0,392.0,16.0,MUTED.with_alpha(f))
+    for i in 0..8 {
+        let row = i/2
+        let a = sweep(t,0.052*i.to_f32(),0.88)
+        let x = 528.0+248.0*(i%2).to_f32()
+        let y = 79.0+125.0*row.to_f32()
+        table(r,mut s,pt(x,y),a*78.0,i,4.0+22.0*t,false)
+    }
+}

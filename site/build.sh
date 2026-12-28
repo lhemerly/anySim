@@ -17,11 +17,12 @@ fi
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 bash "$src/tools/ui-preview/build.sh" "$root/site/bench.blood" "$stage/host"
-mkdir -p "$out"/{host,data,fonts}
+mkdir -p "$out"/{host,data,fonts,media}
 cp "$stage/host/"{abi.js,window.js,trap.js,render.js,surface.wasm} "$out/host/"
 cp "$src/"{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$out/host/"
 cp site/fonts/* "$out/fonts/"
-cp site/{index.html,style.css,logo.svg,app.mjs,player.mjs,controls.mjs} "$out/"
+cp site/media/{anysim.mp4,anysim.en.vtt,poster.jpg} "$out/media/"
+cp site/{index.html,style.css,logo.svg,app.mjs,player.mjs,controls.mjs,film.mjs} "$out/"
 touch "$out/.nojekyll"
 node site/pack.mjs
 node site/test.mjs

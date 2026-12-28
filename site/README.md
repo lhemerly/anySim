@@ -6,6 +6,14 @@ The page follows `blood guide ui` for web apps. [bench.blood](bench.blood) defin
 
 The [browser adapter](controls.mjs) reads the surface’s accessibility tree and forwards press events to Blood using 64-bit control IDs. The DOM handles responsive layout, URL state and accessible form inputs. [player.mjs](player.mjs) projects recorded world-space centers and quaternions onto a canvas. The floor grid, hardware details, highlights and shadows are visual aids. The native simulator stays in Blood and Vulkan.
 
+## Video and results
+
+[Watch the narrated film](https://lhemerly.github.io/anySim/#film) or [start at the T4 speedups](https://lhemerly.github.io/anySim/#speedups). The video uses native controls and an English captions track. It loads on demand and plays without the Wasm module. The optional chapter buttons seek within the same file. The recorded 3D replay stops advancing while the film plays.
+
+The default view shows the anySim replay, timings and speedups. The speedup chart compares the five primary configurations at 4,096 worlds. Click a row to load its workload. Choose **Position RMS** for the motion measurements or **Overlay** for a second engine's replay.
+
+The build copies the [published assets](media/) directly. To regenerate the video from simulation captures, follow the [Bloodshot production notes](../film/).
+
 ## Local build
 
 Run from the repository root with Blood 0.0.25, Git, rsync, a working Wasm linker and Node.js 22 or later.
@@ -19,7 +27,7 @@ Open [localhost](http://127.0.0.1:8231/). Any static server with `.mjs` support 
 
 [pack.mjs](pack.mjs) checks the data embedded in each offline dashboard against its summary and validates the 70 primary 4,096-world results. It copies just the selected primary replay sets into 14 files. The browser loads one scene at a time. It does not run physics benchmarks. [test.mjs](test.mjs) exercises the compiled controller with both motion preferences. Both checks run automatically during the site build.
 
-For the optional browser check, use a test environment containing `playwright-core` and set `CHROMIUM` to a Chromium executable. The check reads the local build to verify all displayed rates, peak times, distances, hardware switches, deep links and mobile layout.
+For the optional browser check, use a test environment containing `playwright-core` and set `CHROMIUM` to a Chromium executable with H.264 and AAC playback. Use a server with HTTP byte ranges for video seeking. The check reads the local build to verify all displayed rates and ratios, peak times, distances, hardware switches, deep links, mobile layout, captions and chapter playback.
 
 ```sh
 node site/check-browser.cjs http://127.0.0.1:8231/
