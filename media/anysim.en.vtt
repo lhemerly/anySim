@@ -1,0 +1,132 @@
+WEBVTT
+
+00:00:00.380 --> 00:00:01.460
+One shot.
+[Balls collide]
+
+00:00:01.480 --> 00:00:03.620
+Change the starting velocity
+just a little,
+
+00:00:03.640 --> 00:00:05.500
+and the balls scatter differently.
+
+00:00:05.980 --> 00:00:08.780
+With anySim, all those worlds
+can run at once.
+
+00:00:08.900 --> 00:00:10.420 line:4% position:22% size:40%
+Blood sets up the scene.
+
+00:00:10.480 --> 00:00:13.480 line:4% position:22% size:40%
+Vulkan advances the physics
+on your GPU.
+
+00:00:14.000 --> 00:00:15.320
+Take this robot.
+
+00:00:15.340 --> 00:00:17.900
+Eight motors drive its hips and knees.
+
+00:00:17.920 --> 00:00:21.280
+At each step, it gets a reward
+for walking at the target speed.
+
+00:00:21.790 --> 00:00:23.580
+The simulator can read the state,
+
+00:00:23.620 --> 00:00:25.980
+apply a control, score the result,
+
+00:00:26.000 --> 00:00:27.510
+and reset a fallen robot,
+
+00:00:27.530 --> 00:00:28.900
+all on the same chip.
+
+00:00:29.200 --> 00:00:32.060
+An agent can also see
+the scene in three ways.
+
+00:00:32.080 --> 00:00:34.330
+Color, distance from the camera,
+
+00:00:34.350 --> 00:00:36.420
+and a separate label for each object.
+
+00:00:36.820 --> 00:00:39.310
+Now freeze the scene
+just before a push.
+
+00:00:39.400 --> 00:00:40.610
+From that exact state,
+
+00:00:40.630 --> 00:00:43.460
+the planner tries 64 actions in parallel,
+
+00:00:43.480 --> 00:00:45.400
+looking 32 steps ahead.
+
+00:00:45.790 --> 00:00:48.060
+It takes the first step of the best plan.
+
+00:00:48.100 --> 00:00:49.420
+Then it plans again,
+
+00:00:49.440 --> 00:00:51.370
+until the box reaches the target.
+
+00:00:51.780 --> 00:00:55.300 line:21%
+For reinforcement learning,
+watch the angle of these poles.
+
+00:00:55.400 --> 00:00:58.920 line:21%
+With no control, the pole on the left
+tips past the limit.
+
+00:00:59.000 --> 00:01:02.970 line:21%
+On the right, a policy trained
+with PPO keeps it balanced.
+
+00:01:03.360 --> 00:01:05.930
+On more than 65,000 fresh starts,
+
+00:01:05.970 --> 00:01:09.420
+this policy reached the full
+500 steps every time.
+
+00:01:09.760 --> 00:01:12.350
+How many robots fit on one GPU?
+
+00:01:12.460 --> 00:01:13.870
+In a separate test,
+
+00:01:13.890 --> 00:01:16.550
+one Radeon ran over a million walkers,
+
+00:01:16.570 --> 00:01:20.720
+each taking 594 steps
+with a hand-coded gait.
+
+00:01:21.200 --> 00:01:22.650
+On a Tesla T4,
+
+00:01:22.670 --> 00:01:26.060
+we tested 4,096 worlds at once.
+
+00:01:26.450 --> 00:01:28.850 line:11% position:71% size:56%
+For cart balance, anySim delivered
+
+00:01:28.870 --> 00:01:31.650 line:11% position:71% size:56%
+over six times the throughput
+of MuJoCo Warp.
+
+00:01:32.080 --> 00:01:33.430 line:11% position:71% size:56%
+For the walking robot,
+
+00:01:33.450 --> 00:01:36.470 line:11% position:71% size:56%
+it ran over 15 times
+as many steps per second
+
+00:01:36.490 --> 00:01:38.620 line:11% position:71% size:56%
+as Genesis in performance mode.
