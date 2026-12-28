@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>anySim · GPU physics benchmarks</title>
+    <meta
+      name="description"
+      content="Compare measured throughput and motion from anySim, MuJoCo and Genesis across seven physics environments. Replay recorded body poses from a Tesla T4 and Radeon RX 6600 XT."
+    />
+    <meta name="theme-color" content="#f7f8f9" />
+    <link rel="icon" href="logo.svg" type="image/svg+xml" />
+    <link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="host/surface.wasm" as="fetch" crossorigin />
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.mjs"></script>
+  </head>
+  <body>
+    <a href="#explorer" class="skip">Skip to interactive results</a>
+    <header>
+      <div class="wrap mast">
+        <a class="brand" href="./"><img src="logo.svg" alt="" width="33" height="33" />anySim</a>
+        <span class="stack">Blood <span>+</span> Vulkan</span>
+        <nav aria-label="Site">
+          <a href="#results">Results</a>
+          <a href="#method">Method</a>
+          <a class="github" href="https://github.com/lhemerly/anySim"
+            ><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+              <path
+                d="M12 .7a11.6 11.6 0 0 0-3.66 22.6c.58.1.8-.25.8-.56l-.02-2.16c-3.25.7-3.92-1.36-3.92-1.36-.53-1.33-1.3-1.7-1.3-1.7-1.06-.72.08-.7.08-.7 1.17.09 1.78 1.2 1.78 1.2 1.04 1.78 2.73 1.26 3.4.96.11-.75.42-1.26.75-1.55-2.58-.29-5.3-1.29-5.3-5.73 0-1.27.46-2.31 1.2-3.12-.12-.3-.52-1.48.12-3.08 0 0 .98-.32 3.2 1.18a11 11 0 0 1 5.82 0c2.22-1.5 3.2-1.18 3.2-1.18.64 1.6.24 2.78.12 3.08.75.81 1.2 1.85 1.2 3.12 0 4.45-2.72 5.43-5.31 5.72.42.36.79 1.07.79 2.16l-.02 3.16c0 .3.22.67.8.56A11.6 11.6 0 0 0 12 .7Z"
+              /></svg
+            >GitHub <span>↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+    <main class="wrap">
+      <div class="intro">
+        <div>
+          <h1>GPU physics benchmarks</h1>
+          <p>Compare anySim, MuJoCo and Genesis across seven environments.</p>
+        </div>
+        <div id="device" role="group" aria-label="Hardware" class="switches"></div>
+      </div>
+      <div id="status" role="status">
+        <span id="statusText">Loading the Blood interface…</span>
+        <span
+          >Open the full <a href="study/colab/dashboard.html">Tesla T4</a> or
+          <a href="study/dashboard.html">Radeon</a> report.</span
+        >
+        <noscript>
+          Enable JavaScript and WebAssembly for interactive replays, or
+          <a href="https://github.com/lhemerly/anySim/tree/main/benchmarks">read the tables</a>.</noscript
+        >
+      </div>
+      <div id="explorer" hidden>
+        <div id="scene" aria-label="Environment" role="group"></div>
+        <div class="hero">
+          <section id="player" aria-label="Recorded 3D replay">
+            <div class="player-head">
+              <div>
+                <div class="eyebrow"><i></i>Recorded replay</div>
+                <h2 id="sceneName"></h2>
+              </div>
+              <div class="corner">
+                <select id="probe" aria-label="Replay world"></select>
+                <button id="reset" type="button" title="Reset camera" aria-label="Reset camera">
+                  <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+                    <path d="M3 4v6h6M4 9a8.5 8.5 0 1 1 .6 8" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+            <canvas
+              id="canvas"
+              aria-label="Recorded 3D body poses. Drag to rotate, or use the arrow keys."
+              tabindex="0"
+            ></canvas>
+            <div id="load" role="status" hidden>Loading recorded poses…</div>
+            <div class="hint" id="hint">
+              <svg viewBox="0 0 28 16" width="22" height="14" aria-hidden="true">
+                <path d="M9 3c-10 2-11 9 4 9m6-9c10 2 11 8-2 9m-1-3-3 3 3 3" />
+                <circle cx="14" cy="5" r="2.5" /></svg
+              >Drag to rotate
+            </div>
+            <div class="playbar">
+              <div class="transport">
+                <button id="play" type="button" title="Pause replay" aria-label="Pause replay"></button>
+                <input type="range" id="timeline" aria-label="Replay frame" min="0" value="0" max="128" />
+                <output id="time" for="timeline">0.00 / 2.13 s</output>
+                <select id="rate" aria-label="Playback speed"></select>
+              </div>
+              <div class="legend">
+                <span><b class="dot"></b>anySim</span>
+                <button
+                  id="ghost"
+                  type="button"
+                  title="Toggle reference overlay"
+                  aria-label="Show reference overlay"
+                >
+                  <b class="dot"></b>Overlay
+                </button>
+                <select id="peer" aria-label="Reference replay"></select>
+                <span id="gap" title="Largest body center separation at this frame"></span>
+              </div>
+            </div>
+          </section>
+          <section class="panel comparison" aria-label="Backend comparison">
+            <div class="line">
+              <div class="switches" id="chart" aria-label="Chart metric" role="group"></div>
+              <label class="batch"
+                ><select id="batch" aria-label="Parallel worlds"></select
+                ><span>worlds</span></label
+              >
+            </div>
+            <div class="metric" aria-live="polite">
+              <strong id="value">—</strong><span id="unit"></span>
+            </div>
+            <p id="ratio"></p>
+            <div id="bars" aria-label="Backend measurements" role="list"></div>
+            <div class="line foot">
+              <p id="scaleNote"></p>
+              <a id="full" href="study/colab/dashboard.html">Full report ↗</a>
+            </div>
+          </section>
+        </div>
+        <div id="context">
+          <div>
+            <h3 id="explain"></h3>
+            <p id="caption"></p>
+          </div>
+          <div><span>Position RMS</span><strong id="rms"></strong></div>
+          <div><span>Peak difference</span><strong id="peak"></strong></div>
+          <div><span>Rotation RMS</span><strong id="rotation"></strong></div>
+        </div>
+        <div class="trends">
+          <section class="panel">
+            <h2>Batch scaling</h2>
+            <p>anySim world-steps/s by number of parallel worlds</p>
+            <div class="trend" id="scaling"></div>
+            <p id="batchNote"></p>
+          </section>
+          <section class="panel">
+            <h2>Motion difference</h2>
+            <p>Position RMS vs native MuJoCo in millimeters</p>
+            <div class="trend" id="trajectory"></div>
+            <p>Across 101 inputs at 4,096 worlds. Select a point to seek the replay.</p>
+          </section>
+        </div>
+        <section id="results">
+          <div class="section-title">
+            <div>
+              <h2>All environments</h2>
+              <p id="tableLabel"></p>
+            </div>
+            <div class="downloads">
+              <a id="timings" download>Timing CSV ↓</a><a id="motion" download>Motion CSV ↓</a>
+            </div>
+          </div>
+          <div class="panel matrix" role="region" tabindex="0" aria-label="Scroll to see all results">
+            <table>
+              <thead id="columns"></thead>
+              <tbody id="rows"></tbody>
+            </table>
+          </div>
+          <p id="tableNote"></p>
+        </section>
+      </div>
+      <section id="method">
+        <h2>How to read the results</h2>
+        <div class="method-grid">
+          <div>
+            <h3>Matched workloads</h3>
+            <p>
+              One world-step advances a scene by 1/60 s with four physics substeps and a solver iteration
+              limit of eight. The models, initial conditions and control inputs match across engines.
+            </p>
+          </div>
+          <div>
+            <h3>Synchronized timing</h3>
+            <p>
+              Rates use the median of nine rollouts after three warmups. They include dispatch and
+              completion waits. Compilation, probe capture, rendering and policy training are excluded.
+            </p>
+          </div>
+          <div>
+            <h3>Different solvers</h3>
+            <p>
+              anySim uses projected impulses and can fuse several control steps in one dispatch. Position
+              RMS compares all moving bodies with native FP64 MuJoCo. A faster run can produce different
+              motion.
+            </p>
+          </div>
+        </div>
+        <details>
+          <summary>Hardware and solver settings</summary>
+          <div class="notes">
+            <p>
+              <b>Tesla T4</b> · Google Colab, 15 GiB, two logical Xeon processors. The comparison uses
+              MuJoCo Warp and Genesis on CUDA. The three multi-contact Warp cases use deterministic
+              reductions. The unordered gait reached 441,933 world-steps/s, with at least one endpoint
+              difference of 10⁻⁴ or greater in 3,675 worlds.
+              <a href="https://github.com/lhemerly/anySim/blob/main/benchmarks/colab/results/diagnostics.md"
+                >Ordering controls ↗</a
+              >
+            </p>
+            <p>
+              <b>Radeon RX 6600 XT</b> · Shared desktop, 8 GiB, six i7-8700K cores. MJX/JAX and Genesis ran
+              under ROCm compatibility settings. The two MJX quadruped rows use a fixed addition order to
+              pass endpoint checks.
+              <a
+                href="https://github.com/lhemerly/anySim/blob/main/benchmarks/README.md#mjx-on-the-quadruped"
+                >Compiler details ↗</a
+              >
+            </p>
+          </div>
+        </details>
+        <details>
+          <summary>Recorded replays and measurements</summary>
+          <div class="notes">
+            <p>
+              The browser replays saved 4,096-world runs. Each frame uses measured body centers and
+              orientations. The player shows one world, including the option to jump to the largest
+              difference between anySim and native MuJoCo. The gap is the largest distance between
+              corresponding body centers in the selected pair at that frame.
+            </p>
+            <p>
+              The simulator runs natively in Blood and Vulkan. Blood’s
+              <a href="https://github.com/lhemerly/anySim/blob/main/site/bench.blood"
+                >ui.web.Surface interface</a
+              >
+              runs here in WebAssembly. The browser host draws charts and recorded poses.
+              <a href="https://github.com/lhemerly/anySim/releases/tag/v0.1.0"
+                >Download the engine and raw evidence ↗</a
+              >
+            </p>
+          </div>
+        </details>
+      </section>
+    </main>
+    <footer>
+      <div class="wrap line">
+        <a class="brand" href="./"><img src="logo.svg" alt="" width="23" height="23" />anySim</a
+        ><span>v0.1.0</span>
+        <div>
+          <a href="https://github.com/lhemerly/anySim/tree/main/benchmarks">Methodology ↗</a
+          ><a href="https://github.com/lhemerly/anySim/releases/tag/v0.1.0">Downloads ↗</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

@@ -1,0 +1,87 @@
+/// Slab controls for the public comparison. The browser projects the accessible
+/// controls into the page and sends actions back with their stable Surface IDs.
+namespace preview
+
+@derive(Copy)
+enum Msg {
+    Device { ix: u64 }
+    Scene { ix: u64 }
+    Batch { ix: u64 }
+    Chart { ix: u64 }
+    Peer { ix: u64 }
+    Rate { ix: u64 }
+    Probe { ix: u64 }
+    Play
+    Ghost
+}
+
+struct Model {
+    device: u64 = 0
+    scene: u64 = 0
+    batch: u64 = 3
+    chart: u64 = 0
+    peer: u64 = 0
+    rate: u64 = 1
+    probe: u64 = 1
+    playing: bool = true
+    ghost: bool = true
+}
+
+/// Both machines have full motion probes at 4,096 worlds. Smaller batches
+/// on the T4 only have anySim timing data and belong in the scaling plot.
+pub fn draw(s: Model, mut v: ui.View<Msg>) {
+    v.col("bench", ui.Box { h: .Hug }, |mut v| {
+        ui.kit.radio_group(mut v, "device", ["Tesla T4", "Radeon RX 6600 XT"], s.device, .Dark, |ix| .Device { ix })
+        ui.kit.radio_group(mut v, "scene", [
+            "Feedback gait", "Cart balance", "Quadruped", "Box stack",
+            "Sphere drop", "Cart-pole", "Two-link arm"
+        ], s.scene, .Dark, |ix| .Scene { ix })
+        ui.kit.radio_group(mut v, "chart", ["Throughput", "Position RMS"], s.chart, .Dark, |ix| .Chart { ix })
+        if s.device == 1 && s.chart == 0 {
+            ui.kit.radio_group(mut v, "batches", ["1", "128", "1,024", "4,096"], s.batch, .Dark, |ix| .Batch { ix })
+        } else {
+            ui.kit.radio_row(mut v, "matched", "4,096", true, Msg.Batch { ix: 3 }, .Dark)
+        }
+        let gpu = if s.device == 0 { "MuJoCo Warp" } else { "MJX / JAX" }
+        ui.kit.radio_group(mut v, "peer", ["MuJoCo CPU", gpu, "Genesis", "Genesis perf."], s.peer, .Dark, |ix| .Peer { ix })
+        ui.kit.radio_group(mut v, "rate", ["0.25×", "0.5×", "1×"], s.rate, .Dark, |ix| .Rate { ix })
+        ui.kit.radio_group(mut v, "probe", ["World 0", "World 50", "World 100", "Peak difference"], s.probe, .Dark, |ix| .Probe { ix })
+        ui.kit.switch(mut v, "play", "Playback", s.playing, Msg.Play, .Dark)
+        ui.kit.switch(mut v, "ghost", "Overlay", s.ghost, Msg.Ghost, .Dark)
+    })
+}
+
+/// The controller keeps incompatible selections out of the comparison.
+pub fn on(mut s: Model, move change: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match change {
+        Msg.Device { ix } => {
+            s.device = ix
+            s.batch = 3
+        }
+        Msg.Scene { ix } => {
+            s.scene = ix
+            s.probe = 1
+        }
+        Msg.Batch { ix } => s.batch = ix
+        Msg.Chart { ix } => {
+            s.chart = ix
+            if ix == 1 { s.batch = 3 }
+        }
+        Msg.Peer { ix } => {
+            s.peer = ix
+            s.ghost = true
+        }
+        Msg.Rate { ix } => s.rate = ix
+        Msg.Probe { ix } => {
+            s.probe = ix
+            if ix == 3 {
+                s.peer = 0
+                s.ghost = true
+                s.playing = false
+            }
+        }
+        Msg.Play => s.playing = !s.playing
+        Msg.Ghost => s.ghost = !s.ghost
+    }
+    cmds
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "preview"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true },
+        Dep { name: "ui.web", source: .Blood },
+    ]
+}
