@@ -1,0 +1,61 @@
+{
+  "measured_local_date": "2026-12-27",
+  "os": "Linux 7.3.8-1-cachyos x86_64",
+  "cpu": "Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz",
+  "cores": 6,
+  "online_threads": 6,
+  "vram_bytes": 8573157376,
+  "vulkan": {
+    "name": "AMD Radeon RX 6600 XT (RADV NAVI23)",
+    "kind": 2,
+    "api": 4211051,
+    "driver": 109064194,
+    "family": 1,
+    "timestamp_bits": 64,
+    "tick_ns": 10.0,
+    "max_range": 4294967295,
+    "alignment": 16,
+    "max_group": 1024,
+    "max_x": 4294967295,
+    "max_y": 65535,
+    "shared_bytes": 65536
+  },
+  "mesa": "26.3.2-arch3.2",
+  "vulkan_instance": "1.4.363",
+  "power_level": "auto",
+  "shared_desktop": true,
+  "glslc": "2026.4",
+  "shader_flags": "--target-env=vulkan1.1 -O",
+  "blood": "blood 0.0.25 (store vintage #e480e909)",
+  "build": "release",
+  "cc": "cc (GCC) 16.2.1 20261122",
+  "native": {
+    "version": "4.2.0",
+    "python": "3.12.16",
+    "numpy": "2.5.5",
+    "precision": 64,
+    "threads": 6
+  },
+  "genesis": {
+    "version": "1.7.0",
+    "python": "3.12.16",
+    "numpy": "2.5.5",
+    "precision": 32,
+    "device": "AMD Radeon RX 6600 XT",
+    "backend": "amdgpu",
+    "torch": "2.14.0+rocm10.2.0",
+    "hip": "7.17.26434"
+  },
+  "mjx_base": {
+    "version": "4.2.0",
+    "python": "3.12.16",
+    "numpy": "2.5.3",
+    "precision": 32,
+    "device": "rocm:0",
+    "platform": "gpu",
+    "jax": "0.11.2",
+    "kind": "AMD Radeon RX 6600 XT",
+    "hsa_override": "10.3.0",
+    "xla_flags": "--xla_gpu_enable_triton_gemm=false --xla_gpu_gemm_rewrite_size_threshold=1000000000"
+  }
+}
